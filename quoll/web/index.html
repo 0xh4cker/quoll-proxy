@@ -43,22 +43,33 @@
     <main>
       <section id="v-browse" class="view browse">
         <div class="screen">
-          <div class="addr"><span id="liveDot" class="dot"></span><span id="liveUrl"></span>
-            <button class="quiet" id="browserBtn">Open browser</button></div>
-          <div class="glass"><img id="shot" alt="Live view of Quoll's browser" hidden>
+          <form class="addr" id="navForm"><span id="liveDot" class="dot"></span>
+            <button type="button" class="icon" data-nav="back" title="Back" aria-label="Back"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4l-6 6 6 6"/></svg></button><button type="button" class="icon" data-nav="forward" title="Forward" aria-label="Forward"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4l6 6-6 6"/></svg></button><button type="button" class="icon" data-nav="reload" title="Reload" aria-label="Reload"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 10a6 6 0 1 1-2-4.5M16 3v3.5h-3.5"/></svg></button>
+            <input id="liveUrl" aria-label="Address of the live page" placeholder="Open the browser, or type an address here" autocomplete="off" spellcheck="false">
+            <button type="button" class="quiet" data-nav="close_tab" id="closeTab" hidden>Close tab</button>
+            <button type="button" class="quiet" id="browserBtn">Open browser</button></form>
+          <div class="who" id="who" hidden><span id="whoText"></span><button type="button" class="main" id="whoBtn"></button></div>
+          <div class="glass" id="glass"><div class="page" id="page" hidden><img id="shot" alt="Live view of Quoll's browser. Click it to use the page." draggable="false">
+              <textarea id="keys" tabindex="-1" aria-label="Typing goes to the live page" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+              <select id="pick" size="6" aria-label="Options" hidden></select></div>
             <div class="blank" id="blank"><h2>Give it an address and it starts exploring</h2>
               <p>Quoll opens the app in its own browser, clicks through it page by page, and records every request on the way.</p></div></div>
         </div>
         <div class="side">
           <form id="browseForm" class="stack">
             <label>Start address<input id="bUrl" placeholder="https://app.example.com" autocomplete="off" spellcheck="false" required></label>
-            <label>Focus on <small>(optional)</small><textarea id="bGoal" rows="2" placeholder="The team settings and billing pages"></textarea></label>
+            <label>Goal <small>(leave empty to explore the whole app)</small><textarea id="bGoal" rows="3" maxlength="2000" placeholder="Create an order, then check whether another user's order can be opened by changing its id"></textarea></label>
             <div class="line"><label class="inline">Up to <input id="bSteps" type="number" min="3" max="200" value="40"> steps</label>
-              <span class="grow"></span><button class="main" id="bGo">Start browsing</button>
-              <button type="button" class="stop" id="bStop" hidden>Stop</button></div>
+              <span class="grow"></span><button class="main" id="bGo">Start browsing</button></div>
             <div id="bNote"></div>
           </form>
+          <div class="runcard" id="runCard" hidden>
+            <div class="line"><h2 id="runTitle"></h2><span class="grow"></span><button type="button" class="stop" id="bStop">Stop</button><button type="button" class="quiet" id="bNew">New run</button></div>
+            <p id="runGoal"></p>
+            <ol id="plan" class="plan"></ol>
+          </div>
           <div class="log" id="logExplore" aria-live="polite"></div>
+          <form id="sayForm" class="saybar" hidden><textarea id="sayText" rows="2" required></textarea><button class="main" id="sayGo">Send</button></form>
         </div>
       </section>
 
@@ -96,7 +107,7 @@
           <h2>What the AI may do</h2>
           <label class="opt"><input type="checkbox" data-set="ask_writes"><span>Ask me before it sends forms or changes data<small>Deleting, paying and signing out always ask, even with this off.</small></span></label>
           <label class="opt"><input type="checkbox" data-set="redact"><span>Hide cookies, tokens and passwords from the model<small>Catches the common formats. A secret in an unusual place can still get through.</small></span></label>
-          <label class="opt"><input type="checkbox" data-set="show_browser"><span>Show the browser window<small>Needed if you want to log in yourself before it continues.</small></span></label>
+          <label class="opt"><input type="checkbox" data-set="show_browser"><span>Show the browser window<small>Opens a normal window as well. You can use the page from Auto-browse either way.</small></span></label>
           <label class="inline">Wait <input type="number" id="delay" min="0" max="30" step="0.1"> seconds between actions</label>
           <h2>Match and replace</h2>
           <form id="ruleForm" class="stack"><div class="line"><select id="ruPart"><option value="request-header">Request header</option><option value="request-body">Request body</option><option value="response-header">Response header</option><option value="response-body">Response body</option></select><input id="ruHost" placeholder="Host (blank for all)"></div>
@@ -123,6 +134,7 @@
     <div id="toast" class="toast" role="status" hidden></div>
   </div>
 </div>
-<script src="/static/app.js"></script>
+<!-- a module keeps its names apart from the ones the desktop window adds -->
+<script type="module" src="/static/app.js"></script>
 </body>
 </html>

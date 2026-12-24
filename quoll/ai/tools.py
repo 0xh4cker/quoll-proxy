@@ -43,7 +43,7 @@ BROWSER_TOOLS = [
     _tool("select_option", "Choose an option of a dropdown by its text.", {"ref": INT, "option": STR}, ["ref", "option"]),
     _tool("scroll", "Scroll the page.", {"direction": {"type": "string", "enum": ["down", "up"]}}),
     _tool("go_back", "Go back one page."),
-    _tool("ask_user_to_log_in", "Pause so the user can sign in by hand in the browser window. "
+    _tool("ask_user_to_log_in", "Pause so the user can sign in by hand in the browser. "
           "Only call this on a login page when an account is needed."),
 ]
 READ_TOOLS = [
@@ -71,9 +71,22 @@ CONTROL_TOOLS = [
         "name": STR}, ["part", "pattern", "replacement", "host"]),
 ]
 
+GOAL_TOOLS = [
+    _tool("update_plan", "Show the user your plan. Send every step each time.", {
+        "steps": {"type": "array", "items": {"type": "object", "properties": {
+            "text": STR, "status": {"type": "string", "enum": ["todo", "doing", "done", "blocked"]}},
+            "required": ["text", "status"]}}}, ["steps"]),
+    _tool("finish_goal", "End the run and report to the user.", {
+        "outcome": {"type": "string", "enum": ["reached", "partly", "blocked"]},
+        "summary": {"type": "string", "description": "what you found or did, and what is missing"},
+        "evidence": {"type": "array", "items": INT, "description": "ids of the flows that show it"}},
+        ["outcome", "summary"]),
+]
+
 TOOLSETS = {
     "explore": BROWSER_TOOLS + READ_TOOLS,
     "operate": READ_TOOLS + CONTROL_TOOLS + BROWSER_TOOLS,
+    "goal": GOAL_TOOLS + BROWSER_TOOLS + READ_TOOLS + CONTROL_TOOLS,
 }
 
 
@@ -119,6 +132,25 @@ class Dispatcher:
             await asyncio.sleep(wait)
         self._last_send = time.monotonic()
         return await self.e.repeater.send_built(req, source="ai")
+
+    # --- goal --------------------------------------------------------------
+    async def _t_update_plan(self, a):
+        steps = []
+        for s in a["steps"][:12]:
+            status = s.get("status")
+            steps.append({"text": str(s["text"])[:200],
+                          "status": status if status in ("doing", "done", "blocked") else "todo"})
+        self.e.plan = steps
+        await self.e.emit("plan", {"plan": steps})
+        return {"saved": True}
+
+    async def _t_finish_goal(self, a):
+        if a["outcome"] not in ("reached", "partly", "blocked"):
+            raise GuardError("outcome must be reached, partly or blocked")
+        if not str(a["summary"]).strip():
+            raise GuardError("write a summary for the user")
+        evidence = [self._flow({"id": i}).id for i in a.get("evidence") or []]   # no made-up ids
+        return {"finished": a["outcome"], "evidence": list(dict.fromkeys(evidence))[:20]}
 
     # --- browser -----------------------------------------------------------
     async def _browser(self):

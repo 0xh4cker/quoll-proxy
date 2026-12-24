@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -55,6 +57,29 @@ e => {
 }
 """
 
+# A dropdown opens a native list that isn't part of the page picture, so the
+# window shows the options itself.
+_SELECT_AT_JS = r"""
+([x, y]) => {
+  let e = document.elementFromPoint(x, y);
+  if (e && e.tagName === 'LABEL') e = e.control;
+  if (!e || e.tagName !== 'SELECT' || e.disabled || e.multiple || e.size > 1) return null;
+  window.__quollSelect = e;
+  return {options: [...e.options].slice(0, 300).map(o => ({text: o.text.trim().slice(0, 120), disabled: o.disabled})), chosen: e.selectedIndex};
+}
+"""
+_CHOOSE_JS = r"""
+i => {
+  const e = window.__quollSelect;
+  if (!e || !e.isConnected || !e.options[i]) return;
+  e.focus(); e.selectedIndex = i;
+  for (const t of ['input', 'change']) e.dispatchEvent(new Event(t, {bubbles: true}));
+}
+"""
+_KEY = re.compile(r"(?:F(?:[1-9]|1[0-2])|Enter|Tab|Escape|Backspace|Delete|Insert|Home|End|PageUp|PageDown|"
+                  r"Arrow(?:Up|Down|Left|Right)|[!-~])")
+_MODS = ("Control", "Alt", "Shift", "Meta")
+
 
 class BrowserSession:
     def __init__(self, engine, profile_dir: Path):
@@ -67,13 +92,16 @@ class BrowserSession:
         self._dialogs: list[str] = []
         self.labels: dict[int, str] = {}   # for a readable activity log
         self.last_shot: dict | None = None
+        self._input = asyncio.Lock()       # the user's own clicks and keys, in order
+        self._poke = asyncio.Event()       # take the next picture now
+        self._touched = 0.0
 
     @property
     def running(self) -> bool:
         return self._ctx is not None
 
     def state(self) -> dict:
-        return {"running": self.running, "visible": self.visible,
+        return {"running": self.running, "visible": self.visible, "tabs": len(self._ctx.pages) if self._ctx else 0,
                 "url": self.page.url if self.page else "", "ai_driving": self.ai_driving}
 
     # --- lifecycle ---------------------------------------------------------
@@ -117,11 +145,13 @@ class BrowserSession:
         self.page = page
         page.on("dialog", self._on_dialog)
         page.on("close", lambda *_: self._page_gone(page))
+        asyncio.ensure_future(self._changed())     # the number of tabs
 
     def _page_gone(self, page):
         if self._ctx and self.page is page:
             rest = [p for p in self._ctx.pages if p is not page]
             self.page = rest[-1] if rest else None
+            asyncio.ensure_future(self._changed())
 
     async def _on_dialog(self, dialog):
         if self.visible and not self.ai_driving:
@@ -159,9 +189,10 @@ class BrowserSession:
     async def _shoot(self):
         previous = None
         while self.running:
+            self._poke.clear()
             try:
                 if self.page and self.engine.hub.clients:
-                    img = await self.page.screenshot(type="jpeg", quality=55, timeout=4000)
+                    img = await self.page.screenshot(type="jpeg", quality=55, timeout=4000, caret="initial")
                     if img != previous:
                         previous = img
                         self.last_shot = {"image": base64.b64encode(img).decode(), "url": self.page.url}
@@ -170,7 +201,93 @@ class BrowserSession:
                 raise
             except Exception:
                 pass
-            await asyncio.sleep(0.8)
+            try:   # quick while the user is working in the page
+                await asyncio.wait_for(self._poke.wait(), 0.25 if time.monotonic() - self._touched < 4 else 0.8)
+            except asyncio.TimeoutError:
+                pass
+
+    # --- the user's own hands ----------------------------------------------
+    async def user_input(self, events: list[dict]) -> dict | None:
+        """Mouse and keyboard from the live view, in order. x and y run from 0
+        to 1 across the page. Returns a dropdown's options when one was pressed."""
+        async with self._input:
+            self._need_page()
+            found = None
+            try:
+                async with asyncio.timeout(15):
+                    for ev in events:
+                        found = await self._apply(ev) or found
+            except TimeoutError:
+                raise GuardError("The page isn't responding.") from None
+            finally:
+                self._touched = time.monotonic()
+                self._poke.set()
+            return found
+
+    async def _apply(self, ev: dict) -> dict | None:
+        page = self._need_page()
+        kind = ev.get("type")
+        if kind in ("move", "down", "up", "wheel"):
+            size = page.viewport_size or {"width": 1280, "height": 800}
+            x = min(max(float(ev["x"]), 0.0), 1.0) * (size["width"] - 1)
+            y = min(max(float(ev["y"]), 0.0), 1.0) * (size["height"] - 1)
+            button = ev.get("button") if ev.get("button") in ("left", "middle", "right") else "left"
+            count = min(max(int(ev.get("count") or 1), 1), 3)
+            if kind == "down" and button == "left":
+                try:
+                    found = await page.evaluate(_SELECT_AT_JS, [x, y])
+                except Exception:
+                    found = None      # the page is navigating
+                if found:
+                    return found
+            await page.mouse.move(x, y)
+            if kind == "down":
+                await page.mouse.down(button=button, click_count=count)
+            elif kind == "up":
+                await page.mouse.up(button=button, click_count=count)
+            elif kind == "wheel":
+                await page.mouse.wheel(float(ev.get("dx") or 0), float(ev.get("dy") or 0))
+        elif kind == "text":
+            await page.keyboard.insert_text(str(ev["text"])[:20000]) if len(str(ev["text"])) > 40 \
+                else await page.keyboard.type(str(ev["text"]))
+        elif kind == "key":
+            key = str(ev["key"])
+            if not _KEY.fullmatch(key):
+                raise GuardError("that key can't be sent to the page")
+            await page.keyboard.press("+".join([m for m in _MODS if m in (ev.get("mods") or [])] + [key]))
+        elif kind == "choose":
+            await page.evaluate(_CHOOSE_JS, int(ev["index"]))
+        else:
+            raise GuardError("unknown input")
+        return None
+
+    async def user_nav(self, action: str, url: str = ""):
+        page = self._need_page()
+        if action == "goto":
+            url = url.strip()
+            if "://" not in url:
+                url = "https://" + url
+            if urlsplit(url).scheme not in ("http", "https") or not urlsplit(url).hostname:
+                raise GuardError("Enter an http or https address.")
+        try:
+            if action == "goto":
+                await page.goto(url, wait_until="commit", timeout=30000)
+            elif action == "back":
+                await page.go_back(wait_until="commit", timeout=15000)
+            elif action == "forward":
+                await page.go_forward(wait_until="commit", timeout=15000)
+            elif action == "reload":
+                await page.reload(wait_until="commit", timeout=30000)
+            elif action == "close_tab" and self._ctx and len(self._ctx.pages) > 1:
+                await page.close()
+        except GuardError:
+            raise
+        except Exception as exc:
+            raise GuardError("The page didn't load: " + str(exc).splitlines()[0][:200]) from exc
+        finally:
+            self._touched = time.monotonic()
+            self._poke.set()
+            await self._changed()
 
     # --- actions (each returns the new page state) -------------------------
     def _need_page(self):
@@ -180,6 +297,9 @@ class BrowserSession:
 
     async def observe(self) -> dict:
         page = self._need_page()
+        host = urlsplit(page.url).hostname   # going back can land where the user had been
+        if host:
+            self.engine.require_scope(host)
         for attempt in range(3):  # a page can navigate while we read it
             try:
                 data = await page.evaluate(_OBSERVE_JS)
@@ -286,14 +406,11 @@ class BrowserSession:
         return await self.observe()
 
     async def wait_for_login(self) -> dict:
-        if not self.visible:
-            raise GuardError("the browser window is hidden, so nobody can log in. Continue without an account, "
-                             "and tell the user to turn on “Show the browser window”.")
         self.ai_driving = False   # sign-in may pass through other hosts
         try:
             ok = await self.engine.approvals.ask(
-                "login", "Log in using the browser window, then choose Continue",
-                "The AI is paused and can't see what you type.", timeout=900)
+                "login", "Log in on the page, then choose Continue",
+                "Click and type right on the live page. The AI is paused and can't see what you type.", timeout=900)
         finally:
             self.ai_driving = True
         if not ok:

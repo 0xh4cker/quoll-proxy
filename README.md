@@ -6,7 +6,7 @@ Works with DeepSeek or any other service that has an OpenAI-style chat API and t
 **Use it only on apps you own or have permission to test.** Check that a bug bounty program allows automated
 tools before you start an auto-browse on it.
 
-![The AI browsing a demo app and asking before it sends a form](docs/auto-browse.png)
+![The AI working toward a goal in a demo app, with its plan on the right](docs/auto-browse.png)
 
 ## Start
 
@@ -23,17 +23,30 @@ The first start downloads what it needs. The proxy uses port 8081 and the interf
 
 1. **Setup > AI model:** pick a provider, paste your key, choose *Save and test*. *Load models* lists what your key can use.
 2. **Setup > Scope:** add the hosts you may test, such as `app.example.com` or `*.example.com`.
-3. **Auto-browse:** enter a start address and choose *Start browsing*.
+3. **Auto-browse:** enter a start address, say what the goal is, and choose *Start browsing*. Without a goal it
+   explores the whole app.
 
-For an app with a login, keep *Show the browser window* on. Choose *Open browser*, log in yourself, then start.
+For an app with a login, choose *Open browser*, log in on the live page yourself, then start.
 The AI can also pause and ask you to log in. It never types passwords. The browser stays signed in between
 sessions; delete the `browser` folder inside `~/.quoll-proxy` to clear it.
+
+## Working together with the AI
+
+- **Goal.** The AI shows its plan, ticks off the steps, and ends with *Goal reached*, *Partly reached* or *Blocked*,
+  with links to the requests that show it. It judges the outcome itself, so check the evidence.
+- **Change course.** Type a new instruction under the activity log whenever you like. It interrupts what the AI is
+  doing, drops any question that was waiting, and the AI replans. After a run has ended it carries on from there.
+- **Take over.** Click the live page and the AI pauses. Click, type, scroll and drag as in any browser, then choose
+  *Hand back to the AI*, or just send an instruction. While you have the page you can open any address, also outside
+  the scope; the AI still can't see those pages.
+
+![Taking over: the AI is paused while you use the page](docs/take-over.png)
 
 ## What's in the window
 
 | | |
 |---|---|
-| Auto-browse | The AI explores the app while you watch, and every request is recorded |
+| Auto-browse | The AI works toward your goal in a live page you can use too, and every request is recorded |
 | Traffic | All requests, with filters. The spots along the top are the same list: click one to open it |
 | Held | Stop requests or responses, edit them, then forward or drop |
 | Replay | Change a request and send it again |
@@ -69,12 +82,14 @@ Set its HTTP and HTTPS proxy to `127.0.0.1:8081` and trust the certificate from 
 - Recording WebSocket messages. They pass through, so apps keep working
 - Saving traffic between sessions
 - AI control inside iframes and shadow DOM
+- Uploading files, copying text and right-click menus in the live page. Use the browser's own window for those
 - Quoll doesn't check the certificates of the sites it connects to
 
 ## Tests
 
     python tests/test_proxy.py
     python tests/test_ai.py
+    python tests/test_control.py
 
 ## License
 

@@ -15,7 +15,7 @@ from typing import Literal
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .ai.providers import LLMClient, ProviderError
 from .engine import Engine
@@ -67,6 +67,21 @@ class Run(BaseModel):
     mode: Literal["explore", "operate"]
     message: str
     max_steps: int = 40
+    goal: str = ""
+
+class Say(BaseModel):
+    mode: Literal["explore", "operate"]
+    message: str
+
+class Control(BaseModel):
+    take: bool
+
+class Inputs(BaseModel):
+    events: list[dict] = Field(max_length=200)
+
+class Navigate(BaseModel):
+    action: Literal["goto", "back", "forward", "reload", "close_tab"]
+    url: str = ""
 
 class Answer(BaseModel):
     ok: bool
@@ -203,7 +218,12 @@ def create_app(engine: Engine, ui_host: str, ui_port: int) -> FastAPI:
 
     @app.post("/api/ai/start")
     async def ai_start(b: Run):
-        await engine.start_run(b.mode, b.message, b.max_steps)
+        await engine.start_run(b.mode, b.message, b.max_steps, b.goal)
+        return engine.status()
+
+    @app.post("/api/ai/say")
+    async def ai_say(b: Say):
+        await engine.say(b.mode, b.message)
         return engine.status()
 
     @app.post("/api/ai/stop")
@@ -231,9 +251,31 @@ def create_app(engine: Engine, ui_host: str, ui_port: int) -> FastAPI:
 
     @app.post("/api/browser/close")
     async def browser_close():
-        if engine.browser.ai_driving:
+        if engine.browser.ai_driving or engine.paused:
             await engine.stop_run()
         await engine.browser.stop()
+        return engine.status()
+
+    @app.post("/api/browser/control")
+    async def browser_control(b: Control):
+        await (engine.take_control() if b.take else engine.hand_back())
+        return engine.status()
+
+    def users_turn():
+        if not engine.user_may_drive():
+            raise GuardError("The AI is using the browser. Take over first.")
+
+    @app.post("/api/browser/input")
+    async def browser_input(b: Inputs):
+        users_turn()
+        return {"select": await engine.browser.user_input(b.events)}
+
+    @app.post("/api/browser/nav")
+    async def browser_nav(b: Navigate):
+        users_turn()
+        if not engine.browser.running:
+            await engine.browser.start(engine.settings["show_browser"])
+        await engine.browser.user_nav(b.action, b.url)
         return engine.status()
 
     @app.websocket("/ws")

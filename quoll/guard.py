@@ -89,6 +89,12 @@ class Approvals:
             self.waiting.pop(aid, None)
             await self._emit("approvals", {"pending": self.pending()})
 
+    def withdraw(self, reason: str, keep: tuple = ()):
+        """The user did something else instead of answering."""
+        for item, fut in list(self.waiting.values()):
+            if item["kind"] not in keep and not fut.done():
+                fut.set_exception(GuardError(reason))
+
     def answer(self, aid: int, ok: bool) -> bool:
         entry = self.waiting.get(aid)
         if not entry or entry[1].done():

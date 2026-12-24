@@ -66,17 +66,31 @@ function applyStatus(s) {
   keyHint(); presets(); applyBrowser(s.browser); applyRun(s.run); dock(s.approvals);
 }
 function applyBrowser(b) {
-  $("liveUrl").textContent = b.running ? (b.url === "about:blank" ? "Browser is open" : b.url) : "";
+  setIf($("liveUrl"), b.running && b.url !== "about:blank" ? b.url : "");
+  document.querySelectorAll(".icon").forEach(x => x.disabled = !b.running);
+  $("closeTab").hidden = !(b.tabs > 1);
   $("liveDot").className = "dot" + (b.ai_driving ? " ai" : b.running ? " on" : "");
   $("browserBtn").textContent = b.running ? "Close browser" : "Open browser";
   $("browserBtn").dataset.running = b.running ? "1" : "";
-  if (!b.running) { $("shot").hidden = true; $("blank").hidden = false; }
+  if (!b.running) { $("page").hidden = true; $("blank").hidden = false; }
+  drawWho();
 }
+let formOpen = true;   // the start form, or the card of the current run
 function applyRun(r) {
   const ex = r.active && r.mode === "explore", op = r.active && r.mode === "operate";
-  $("bGo").hidden = ex; $("bStop").hidden = !ex; $("bGo").disabled = op;
-  $("askGo").hidden = op; $("askStop").hidden = !op; $("askGo").disabled = ex;
+  if (ex) formOpen = false;
+  $("browseForm").hidden = !formOpen; $("runCard").hidden = formOpen;
+  $("bGo").disabled = op; $("bStop").hidden = !ex; $("bNew").hidden = ex;
+  $("runTitle").textContent = r.paused ? "Paused" : ex ? "Working" : "Finished";
+  $("runGoal").textContent = r.goal || "Exploring the whole app";
+  drawPlan(r.plan); $("plan").classList.toggle("over", !ex);
+  $("sayForm").hidden = !(ex || r.can_continue); $("sayGo").disabled = op;
+  $("sayText").placeholder = ex ? "Change course at any time: “Skip billing, look at the team page”" : "Carry on with another instruction";
+  $("askGo").textContent = op ? "Send" : "Ask"; $("askStop").hidden = !op; $("askGo").disabled = ex;
+  drawWho();
 }
+const drawPlan = steps => fill($("plan"), steps.map(s => h("li", {class: s.status, title: s.status}, s.text)));
+$("bNew").onclick = () => { formOpen = true; applyRun(S.run); $("bUrl").focus(); };
 
 // ---------- the trail: one spot per request ----------
 const trail = $("trail"), css = getComputedStyle(document.documentElement);
@@ -214,6 +228,7 @@ const VERBS = {open_page: a => ["Open ", a.url], read_page: () => ["Read the pag
   list_flows: () => ["Look through the traffic"], get_flow: a => ["Read request ", "#" + a.id], annotate_flow: a => ["Save a note on ", "#" + a.id],
   send_request: a => [`Send ${a.method} `, a.url], resend_flow: a => ["Resend ", `#${a.id}`, a.changes && Object.keys(a.changes).length ? " with " + JSON.stringify(a.changes).slice(0, 160) : ""],
   set_intercept: a => ["Change holding ", JSON.stringify(a)], list_held: () => ["Check what is held"], decide_held: a => [a.action === "drop" ? "Drop " : "Forward ", "#" + a.id], add_rule: a => ["Add a rule for ", a.host]};
+const OUTCOME = {reached: "Goal reached", partly: "Partly reached", blocked: "Blocked", limit: "Step limit reached"};
 function inline(t) {   // **bold** and `code`
   return t.split(/(\*\*[^*]+\*\*|`[^`]+`)/).map(p => p.startsWith("**") && p.length > 4 ? h("b", {}, p.slice(2, -2)) : p.startsWith("`") && p.length > 2 ? h("code", {}, p.slice(1, -1)) : p);
 }
@@ -233,12 +248,15 @@ function md(text) {
 function logEvent(ev) {
   const box = ev.mode === "explore" ? $("logExplore") : $("logOperate");
   const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-  if (ev.type === "step") return;
-  if (ev.type === "user") { if (ev.mode === "explore") fill(box); else { box.querySelector(".blank")?.remove(); box.append(h("div", {class: "user"}, ev.text)); } }
+  if (ev.type === "step" || ev.name === "update_plan" || ev.name === "finish_goal") return;   // shown as the plan and the outcome
+  if (ev.type === "start") fill(box);
+  else if (ev.type === "user") { box.querySelector(".blank")?.remove(); box.append(h("div", {class: "user"}, ev.text)); }
+  else if (ev.type === "note") box.append(h("div", {class: "note"}, ev.text));
   else if (ev.type === "call") { const v = (VERBS[ev.name] || (() => [ev.name]))(ev.args, ev.label); box.append(h("div", {class: "act busy"}, h("div", {}, v[0], v[1] != null ? h("b", {}, v[1]) : null, v[2] || ""))); }
   else if (ev.type === "result") { const a = [...box.querySelectorAll(".act.busy")].pop(); if (a) { a.className = "act " + (ev.ok ? "ok" : "no"); a.firstChild.append(h("span", {}, ev.text)); } }
   else if (ev.type === "say") box.append(h("div", {}, inline(ev.text)));
-  else if (ev.type === "final") box.append(h("div", {class: "final"}, md(ev.text)));
+  else if (ev.type === "final") box.append(h("div", {class: "final"}, ev.outcome ? h("h2", {class: "outcome " + ev.outcome}, OUTCOME[ev.outcome]) : null, md(ev.text),
+    ev.evidence?.length ? h("div", {class: "line wrap"}, "Evidence", ev.evidence.map(id => h("button", {type: "button", class: "quiet small", onclick: () => { show("traffic"); open_(id); }}, "#" + id))) : null));
   else { box.querySelectorAll(".act.busy").forEach(a => a.className = "act"); box.append(h("div", {class: ev.type === "error" ? "err" : ""}, ev.text)); }
   if (stick) box.scrollTop = box.scrollHeight;
 }
@@ -253,21 +271,120 @@ async function startBrowse() {
   if (!inScope(host)) return note($("bNote"), h("b", {}, host), " isn't in your scope yet. Only add it if you have permission to test it. ",
     h("button", {type: "button", class: "quiet", onclick: guard(async () => { applyStatus(await api("scope", {globs: [...S.scope, host]})); await startBrowse(); })}, "I have permission, add it and start"));
   fill($("bNote"));
-  applyStatus(await api("ai/start", {mode: "explore", max_steps: +$("bSteps").value || 40,
-    message: `Browse this app: ${full}\n` + (goal ? `Focus on: ${goal}` : "Cover the whole app.")}));
+  applyStatus(await api("ai/start", {mode: "explore", max_steps: +$("bSteps").value || 40, goal,
+    message: goal ? `Goal: ${goal}\nStart address: ${full}` : `Browse this app: ${full}\nCover the whole app.`}));
 }
 $("browseForm").onsubmit = guard(async () => { try { await startBrowse(); } catch (e) { throw e instanceof TypeError ? new Error("That address doesn't look right.") : e; } });
 const stop = guard(async () => applyStatus(await api("ai/stop", {})));
 $("bStop").onclick = $("askStop").onclick = stop;
+// An instruction cuts into the current run, or carries on after it.
+$("sayForm").onsubmit = guard(async () => {
+  const t = $("sayText").value.trim(); if (!t) return;
+  formOpen = false; $("sayText").value = "";
+  try { applyStatus(await api("ai/say", {mode: "explore", message: t})); } catch (e) { $("sayText").value ||= t; throw e; }
+});
+const enterSends = (box, form) => box.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
+enterSends($("sayText"), $("sayForm"));
+
+// ---------- using the live page by hand ----------
+const page = $("page"), keys = $("keys"), pick = $("pick");
+function drawWho() {
+  if (!S) return;
+  const b = S.browser, r = S.run, busy = r.active && (b.ai_driving || r.paused || !r.your_turn), mine = r.your_turn;
+  $("who").hidden = !b.running || !busy;
+  $("who").className = "who" + (mine ? " mine" : "");
+  $("whoText").textContent = taking ? "Finishing the current action…" : mine ? "You're using the page. The AI is waiting." : "The AI is using the page. Click it to take over.";
+  $("whoBtn").textContent = r.paused ? "Hand back to the AI" : "Take over"; $("whoBtn").disabled = taking;
+  $("whoBtn").hidden = mine && !r.paused;      // during a login the question below has its own button
+  page.classList.toggle("mine", mine);
+}
+let taking = false;
+async function takeOver() {
+  if (taking) return;
+  taking = true; drawWho();
+  try { applyStatus(await api("browser/control", {take: true})); } finally { taking = false; drawWho(); }
+}
+$("whoBtn").onclick = guard(async () => { if (S.run.paused) { keys.blur(); applyStatus(await api("browser/control", {take: false})); } else await takeOver(); });
+
+// Events go out in order, one batch at a time.
+let queue = [], sending = false;
+async function flush() {
+  if (sending) return; sending = true;
+  try {
+    while (queue.length) {
+      const events = queue.splice(0, 100), {select} = await api("browser/input", {events});
+      if (select) openPick(select);
+    }
+  } catch (e) { queue = []; toast(e.message); } finally { sending = false; }
+}
+function send(ev) {
+  const last = queue[queue.length - 1];
+  if (last && last.type === ev.type && ev.type === "move") queue.pop();
+  if (last && last.type === ev.type && ev.type === "text") last.text += ev.text;
+  else if (last && last.type === ev.type && ev.type === "wheel") { last.dx += ev.dx; last.dy += ev.dy; }
+  else queue.push(ev);
+  flush();
+}
+const at = e => { const b = $("shot").getBoundingClientRect(); return {x: (e.clientX - b.left) / b.width, y: (e.clientY - b.top) / b.height}; };
+const BUTTONS = ["left", "middle", "right"];
+let pressed = null, lastMove = 0;
+$("shot").addEventListener("pointerdown", guard(async e => {
+  pick.hidden = true;
+  if (!S.run.your_turn) return takeOver();   // the first click only takes over: the page may have moved on
+  keys.focus({preventScroll: true});
+  e.target.setPointerCapture(e.pointerId); pressed = {button: BUTTONS[e.button] || "left", count: clicks(e)};
+  send({type: "down", ...at(e), ...pressed});
+}));
+let tap = {t: 0, x: 0, y: 0, n: 0};
+function clicks(e) {   // pointer events don't count double clicks
+  const near = e.timeStamp - tap.t < 400 && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 6;
+  tap = {t: e.timeStamp, x: e.clientX, y: e.clientY, n: near ? tap.n % 3 + 1 : 1}; return tap.n;
+}
+$("shot").addEventListener("pointermove", e => { if (S?.run.your_turn && S.browser.running && e.timeStamp - lastMove > 80) { lastMove = e.timeStamp; send({type: "move", ...at(e)}); } });
+for (const t of ["pointerup", "pointercancel"]) $("shot").addEventListener(t, e => { if (pressed) { send({type: "up", ...at(e), ...pressed}); pressed = null; } });
+$("shot").addEventListener("mousedown", e => e.preventDefault());   // keep focus in the typing box
+$("shot").addEventListener("contextmenu", e => e.preventDefault());
+$("shot").addEventListener("wheel", e => { if (S?.run.your_turn) { e.preventDefault(); pick.hidden = true; const k = e.deltaMode ? 30 : 1; send({type: "wheel", ...at(e), dx: e.deltaX * k, dy: e.deltaY * k}); } }, {passive: false});
+// Text arrives through a hidden box, so paste and non-Latin input work too.
+const typed = () => { if (keys.value) { send({type: "text", text: keys.value}); keys.value = ""; } };
+keys.addEventListener("input", e => { if (!e.isComposing) typed(); });
+keys.addEventListener("compositionend", typed);
+keys.addEventListener("keydown", e => {
+  if (e.isComposing || ["Control", "Shift", "Alt", "Meta", "AltGraph"].includes(e.key)) return;
+  const cmd = (e.ctrlKey || e.metaKey) && !e.getModifierState("AltGraph");
+  if (cmd && e.key.toLowerCase() === "v") return;                       // becomes an input event
+  if (e.key.length === 1 && !cmd) return;                               // so does ordinary text
+  e.preventDefault();
+  if (e.key.length > 1 && !/^(F\d+|Enter|Tab|Escape|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Arrow\w+)$/.test(e.key) || e.key === " ") return;
+  send({type: "key", key: e.key, mods: [e.ctrlKey && "Control", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Meta"].filter(Boolean)});
+});
+keys.addEventListener("focus", () => page.classList.add("typing"));
+keys.addEventListener("blur", () => page.classList.remove("typing"));
+function openPick(s) {
+  fill(pick, s.options.map((o, i) => h("option", {value: i, disabled: o.disabled, selected: i === s.chosen}, o.text || "(blank)")));
+  pick.size = Math.min(10, Math.max(2, s.options.length));
+  pick.style.left = Math.min(tap.x - page.getBoundingClientRect().left, page.clientWidth - 180) + "px";
+  pick.style.top = Math.max(0, Math.min(tap.y - page.getBoundingClientRect().top, page.clientHeight - pick.size * 24 - 10)) + "px";
+  pick.hidden = false; pick.focus();
+}
+const choose = () => { if (pick.value !== "") send({type: "choose", index: +pick.value}); pick.hidden = true; keys.focus({preventScroll: true}); };
+pick.onclick = e => { if (e.target.tagName === "OPTION" && !e.target.disabled) choose(); };
+pick.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); choose(); } else if (e.key === "Escape") { pick.hidden = true; keys.focus({preventScroll: true}); } };
+pick.onblur = () => pick.hidden = true;
+
+const nav = async (action, url) => { if (!S.run.your_turn) await takeOver(); applyStatus(await api("browser/nav", {action, url})); };
+document.querySelectorAll("[data-nav]").forEach(b => b.onclick = guard(() => nav(b.dataset.nav)));
+$("navForm").onsubmit = guard(async () => { const url = $("liveUrl").value.trim(); if (url) { $("liveUrl").blur(); await nav("goto", url); } });
+
 $("browserBtn").onclick = guard(async e => { const b = e.target; b.disabled = true; try { applyStatus(await api(b.dataset.running ? "browser/close" : "browser/open", {})); } finally { b.disabled = false; } });
 
 // ---------- ask ----------
 $("askForm").onsubmit = guard(async () => {
   const t = $("askText").value.trim(); if (!t) return;
   if (needKey()) { show("setup"); $("pKey").focus(); throw new Error("Add your AI key first."); }
-  applyStatus(await api("ai/start", {mode: "operate", message: t, max_steps: 40})); $("askText").value = "";
+  applyStatus(await api("ai/say", {mode: "operate", message: t})); $("askText").value = "";
 });
-$("askText").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!$("askGo").hidden) $("askForm").requestSubmit(); } };
+enterSends($("askText"), $("askForm"));
 $("askNew").onclick = guard(async () => { await api("ai/reset", {}); askBlank(); });
 
 // ---------- approvals ----------
@@ -310,10 +427,11 @@ function connect() {
     if (event === "flow") { flows.set(data.flow.id, data.flow); touch(); }
     else if (event === "status") applyStatus(data);
     else if (event === "browser") { if (S) { S.browser = data; applyBrowser(data); } }
-    else if (event === "shot") { $("shot").src = "data:image/jpeg;base64," + data.image; $("shot").hidden = false; $("blank").hidden = true; $("liveUrl").textContent = data.url; }
+    else if (event === "shot") { $("shot").src = "data:image/jpeg;base64," + data.image; page.hidden = false; $("blank").hidden = true; setIf($("liveUrl"), data.url === "about:blank" ? "" : data.url); }
+    else if (event === "plan") { S.run.plan = data.plan; drawPlan(data.plan); }
     else if (event === "intercept") { $("nHeld").textContent = data.count || ""; if (view === "held") loadHeld(); }
     else if (event === "ai") { logEvent(data); if (data.type === "call" && S?.run.mode === "explore") $("liveDot").className = "dot ai"; }
-    else if (event === "approvals") dock(data.pending);
+    else if (event === "approvals") { dock(data.pending); api("status").then(applyStatus).catch(() => {}); }
   };
   ws.onclose = () => setTimeout(connect, 1500);
 }

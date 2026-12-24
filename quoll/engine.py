@@ -6,14 +6,16 @@ import json
 import os
 import traceback
 from collections import deque
+from contextlib import aclosing
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .ai.agent import Agent
 from .ai.providers import ProviderConfig
 from .ai.tools import Dispatcher
 from .browser import BrowserSession
 from .certs import CertStore
-from .guard import Approvals, GuardError, clean_glob
+from .guard import Approvals, GuardError, clean_glob, redact_text
 from .history import History
 from .interceptor import Interceptor
 from .proxy import QuollProxy
@@ -62,7 +64,10 @@ class Engine:
         self.dispatcher = Dispatcher(self)
 
         self.task: asyncio.Task | None = None
+        self.agent: Agent | None = None
         self.run_mode = ""
+        self.browse: dict | None = None    # the latest auto-browse: its goal and conversation
+        self.plan: list[dict] = []
         self.logs = {"explore": deque(maxlen=500), "operate": deque(maxlen=500)}
         self.chat: list[dict] = []     # the "Ask AI" conversation as the model sees it
 
@@ -126,7 +131,7 @@ class Engine:
             "scope": self.interceptor.scope, "provider": self.provider.to_public_dict(),
             "rules": [r.to_dict() for r in self.interceptor.match_replace],
             "settings": self.settings, "browser": self.browser.state(),
-            "run": {"active": self.running, "mode": self.run_mode},
+            "run": self.run_state(),
             "approvals": self.approvals.pending(),
         }
 
@@ -162,20 +167,100 @@ class Engine:
     def running(self) -> bool:
         return self.task is not None and not self.task.done()
 
-    async def start_run(self, mode: str, message: str, max_steps: int):
+    async def start_run(self, mode: str, message: str, max_steps: int, goal: str = "", follow_up: bool = False):
+        """mode is the panel: "explore" (Auto-browse) or "operate" (Ask AI)."""
         if self.running:
             raise GuardError("The AI is already working. Stop it first.")
         if not self.interceptor.scope:
             raise GuardError("Add your target to the scope first.")
-        messages = None
+        max_steps = max(1, min(max_steps, 200))
+        kind = mode
         if mode == "operate":
             messages = self.chat
+        elif follow_up and self.browse:
+            kind, messages = self.browse["kind"], self.browse["messages"]
         else:
+            goal = goal.strip()[:2000]
+            kind, messages = ("goal" if goal else "explore"), []
+            self.browse = {"kind": kind, "goal": goal, "messages": messages, "max_steps": max_steps}
+            self.plan = []
             self.logs["explore"].clear()
-        agent = Agent(self.dispatcher, self.provider, mode, max(1, min(max_steps, 200)), messages)
+            await self._log(mode, {"type": "start", "goal": goal})
+        self.agent = Agent(self.dispatcher, self.provider, kind, max_steps, messages)
         self.run_mode = mode
-        self.task = asyncio.create_task(self._run(agent, mode, message))
+        self.task = asyncio.create_task(self._run(self.agent, mode, message, mode == "operate" or follow_up))
         await self.emit("status", self.status())
+
+    def run_state(self) -> dict:
+        b = self.browse or {}
+        return {"active": self.running, "mode": self.run_mode, "paused": self.paused,
+                "your_turn": self.user_may_drive(),
+                "goal": b.get("goal", ""), "plan": self.plan, "can_continue": bool(b)}
+
+    # --- the user stepping in ----------------------------------------------
+    @property
+    def paused(self) -> bool:
+        return self.running and self.agent.paused
+
+    async def say(self, mode: str, message: str):
+        """An instruction for the AI: cuts into the current run, or carries on after it."""
+        message = message.strip()[:8000]
+        if not message:
+            raise GuardError("Write an instruction first.")
+        if self.running and self.agent.closed:      # it is writing its last line
+            await asyncio.wait([self.task], timeout=5)
+        if not self.running:
+            if mode == "explore" and not self.browse:
+                raise GuardError("Start an auto-browse first.")
+            steps = self.browse["max_steps"] if mode == "explore" else 40
+            return await self.start_run(mode, message, steps, follow_up=True)
+        if mode != self.run_mode:
+            raise GuardError("The AI is working in the other panel. Stop it first.")
+        was_paused = self.paused
+        if was_paused:
+            self._handed_back()
+        self.agent.tell("New instruction from the user. It replaces earlier ones where they conflict:\n" + message)
+        if was_paused:
+            self.agent.resume()
+        self.approvals.withdraw("not done, because the user gave a new instruction")
+        await self._log(mode, {"type": "user", "text": message})
+        await self.emit("status", self.status())
+
+    def user_may_drive(self) -> bool:
+        login = any(a["kind"] == "login" for a in self.approvals.pending())
+        return not self.running or login or (self.paused and self.agent.idle.is_set())
+
+    async def take_control(self):
+        """Pause the AI so the user can use the browser."""
+        if self.user_may_drive():
+            return
+        agent = self.agent
+        agent.pause()
+        self.approvals.withdraw("not done, because the user took over the browser. Ask again if it still matters.")
+        await self.emit("status", self.status())
+        try:
+            await asyncio.wait_for(agent.idle.wait(), 60)
+        except asyncio.TimeoutError:
+            agent.resume()
+            raise GuardError("The AI's current action is taking too long. Stop the run instead.") from None
+        if self.agent is agent and agent.paused and self.running:
+            self.browser.ai_driving = False      # the user may go where they like
+            await self._log(self.run_mode, {"type": "note", "text": "You took over. The AI is waiting."})
+        await self.emit("status", self.status())
+
+    def _handed_back(self):
+        where = self.browser.page.url if self.browser.page else ""
+        host = urlsplit(where).hostname or ""
+        place = redact_text(where) if host and self.interceptor.ai_allowed(host) else "a page outside the scope" if host else "no page"
+        self.agent.tell(f"The user used the browser themselves and has handed it back. It now shows {place}. "
+                        "Old element numbers are no longer valid: read the page before you act on it.")
+
+    async def hand_back(self):
+        if self.paused:
+            self._handed_back()
+            self.agent.resume()
+            await self._log(self.run_mode, {"type": "note", "text": "You handed the browser back."})
+            await self.emit("status", self.status())
 
     async def _log(self, mode: str, event: dict):
         event["mode"] = mode
@@ -185,11 +270,13 @@ class Engine:
             self.logs[mode].append(event)
         await self.emit("ai", event)
 
-    async def _run(self, agent: Agent, mode: str, message: str):
+    async def _run(self, agent: Agent, mode: str, message: str, show: bool):
         try:
-            await self._log(mode, {"type": "user", "text": message})
-            async for event in agent.run(message):
-                await self._log(mode, event)
+            if show:
+                await self._log(mode, {"type": "user", "text": message})
+            async with aclosing(agent.run(message)) as events:
+                async for event in events:
+                    await self._log(mode, event)
         except asyncio.CancelledError:
             await self._log(mode, {"type": "stopped", "text": "Stopped."})
         except Exception as exc:
