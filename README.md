@@ -6,6 +6,8 @@ Works with DeepSeek or any other service that has an OpenAI-style chat API and t
 **Use it only on apps you own or have permission to test.** Check that a bug bounty program allows automated
 tools before you start an auto-browse on it.
 
+![The AI browsing a demo app and asking before it sends a form](docs/auto-browse.png)
+
 ## Start
 
 Needs Python 3.11 or newer.
@@ -38,6 +40,10 @@ sessions; delete the `browser` folder inside `~/.quoll-proxy` to clear it.
 | Ask AI | Give it tasks on the captured traffic: read, compare, replay, hold, browse |
 | Setup | Model, scope, permissions, match and replace, certificate |
 
+![The traffic list with one request open](docs/traffic.png)
+
+![Setup: scope, AI permissions, model and certificate](docs/setup.png)
+
 ## Limits on the AI
 
 These are enforced in code (`quoll/guard.py`, `quoll/ai/tools.py`), not just asked for in the prompt.
@@ -69,5 +75,9 @@ Set its HTTP and HTTPS proxy to `127.0.0.1:8081` and trust the certificate from 
 
     python tests/test_proxy.py
     python tests/test_ai.py
+
+## License
+
+MIT, see `LICENSE`.
 
 Fonts: Bricolage Grotesque and JetBrains Mono, SIL Open Font License (`quoll/web/FONT-LICENSES.txt`).
