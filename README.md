@@ -1,3 +1,5 @@
+<img src="quoll/web/icon.svg" width="76" alt="">
+
 # Quoll
 
 An intercepting HTTP(S) proxy with its own desktop window, its own browser, and an AI that can drive both.
@@ -30,6 +32,7 @@ It is developed and tested on Linux. Windows and macOS should work but haven't b
 issue if something breaks.
 
 - The proxy uses port 8081 and the interface port 8001. If they are taken: `./start.sh --proxy-port 8082 --ui-port 8002`
+- **App menu (Linux):** `./start.sh --add-launcher` adds Quoll to your apps, so you can open it without a terminal.
 - `--no-window` prints an address to open in a normal browser instead.
 - **Update:** `git pull`, then start it again. If it then complains about a missing package, delete the `.venv` folder.
 - **What is saved:** `session.db` in `~/.quoll-proxy` holds traffic and runs, including cookies and passwords from the

@@ -12,12 +12,15 @@ import os
 import socket
 import sys
 import threading
+from pathlib import Path
 
 import uvicorn
 
 from . import __version__
 from .engine import Engine
 from .server import create_app
+
+ICON = Path(__file__).resolve().parent / "web" / "icon.png"
 
 
 def parse_args():
@@ -27,6 +30,7 @@ def parse_args():
     p.add_argument("--ui-port", type=int, default=8001, help="port for the interface (0: any free one)")
     p.add_argument("--data-dir", default="~/.quoll-proxy", help="certificates, settings, saved traffic and runs, browser profile")
     p.add_argument("--no-window", action="store_true", help="print the address instead of opening a window")
+    p.add_argument("--add-launcher", action="store_true", help="add Quoll to the app menu (Linux)")
     p.add_argument("--version", action="version", version=__version__)
     return p.parse_args()
 
@@ -89,7 +93,6 @@ class Backend(threading.Thread):
 def fix_qt_downloads():
     """pywebview saves downloads with setPath(), which Qt 6 removed. Without this
     the whole app aborts when the certificate is downloaded."""
-    from pathlib import Path
     from qtpy.QtWidgets import QFileDialog
     from webview.platforms import qt
 
@@ -111,8 +114,35 @@ def fix_qt_downloads():
     qt.BrowserView.on_download_requested = on_download_requested
 
 
+def name_the_app():
+    """Tell the Linux desktop which app this is. Otherwise the window is called __main__.py."""
+    from qtpy.QtCore import QCoreApplication
+    from qtpy.QtGui import QGuiApplication
+    os.environ["RESOURCE_NAME"] = "quoll"          # X11
+    QCoreApplication.setApplicationName("Quoll")
+    QGuiApplication.setDesktopFileName("quoll")    # Wayland: the launcher's file name
+
+
+def add_launcher() -> Path:
+    """Put Quoll in the Linux app menu, for this user only."""
+    start = Path(__file__).resolve().parent.parent / "start.sh"
+    command = str(start).replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`").replace("$", "\\$").replace("%", "%%")
+    folder = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "applications"
+    folder.mkdir(parents=True, exist_ok=True)
+    file = folder / "quoll.desktop"
+    file.write_text("[Desktop Entry]\nType=Application\nName=Quoll\nComment=Web security proxy you share with an AI\n"
+                    f'Exec="{command}"\nIcon={ICON}\nTerminal=false\nCategories=Development;Security;\n'
+                    "StartupWMClass=Quoll\n", "utf-8")
+    return file
+
+
 def main():
     args = parse_args()
+    if args.add_launcher:
+        if not sys.platform.startswith("linux"):
+            sys.exit("--add-launcher is for Linux only.")
+        print(f"Quoll is in your app menu now. To undo this, delete {add_launcher()}")
+        return
     backend = Backend(args)
     backend.start()
     backend.ready.wait(30)
@@ -127,9 +157,10 @@ def main():
             webview.settings["ALLOW_DOWNLOADS"] = True   # for the certificate
             if sys.platform.startswith("linux"):
                 fix_qt_downloads()
+                name_the_app()
             webview.create_window("Quoll", backend.url, width=1440, height=900,
                                   min_size=(1040, 680), background_color="#231A1C")
-            webview.start(gui="qt" if sys.platform.startswith("linux") else None)
+            webview.start(gui="qt" if sys.platform.startswith("linux") else None, icon=str(ICON))
         except Exception as exc:
             print(f"Couldn't open the window ({exc}). Open the address above in a browser instead.")
             window = False
