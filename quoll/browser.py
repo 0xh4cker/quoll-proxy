@@ -94,7 +94,7 @@ class BrowserSession:
         self.last_shot: dict | None = None
         self._input = asyncio.Lock()       # the user's own clicks and keys, in order
         self._poke = asyncio.Event()       # take the next picture now
-        self._touched = 0.0
+        self._framed = 0.0                 # when the live video last moved
 
     @property
     def running(self) -> bool:
@@ -145,6 +145,7 @@ class BrowserSession:
         self.page = page
         page.on("dialog", self._on_dialog)
         page.on("close", lambda *_: self._page_gone(page))
+        asyncio.ensure_future(self._cast(page))
         asyncio.ensure_future(self._changed())     # the number of tabs
 
     def _page_gone(self, page):
@@ -186,25 +187,67 @@ class BrowserSession:
     async def _changed(self):
         await self.engine.emit("browser", self.state())
 
+    async def _cast(self, page):
+        """Live video of a tab. The next frame comes only once this one is delivered."""
+        try:
+            cdp = await page.context.new_cdp_session(page)
+            cdp.on("Page.screencastFrame", lambda f: asyncio.ensure_future(self._frame(page, cdp, f)))
+            await cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 60, "maxWidth": 1280, "maxHeight": 800})
+        except Exception:
+            pass      # not a Chromium page, or it is gone: _shoot still takes pictures
+
+    async def _frame(self, page, cdp, f):
+        started = time.monotonic()
+        try:
+            if page is self.page:
+                self._framed = started
+                await self._show(f["data"], page.url)
+            # About 15 pictures a second (three can be on their way at once), few when nobody is looking.
+            wait = 0.2 if page is self.page and self.engine.hub.clients else 2.0
+            await asyncio.sleep(max(0.0, started + wait - time.monotonic()))
+            await cdp.send("Page.screencastFrameAck", {"sessionId": f["sessionId"]})
+        except Exception:
+            pass
+
+    async def _show(self, image: str, url: str):
+        self.last_shot = {"image": image, "url": url}
+        await self.engine.emit("shot", self.last_shot)
+
     async def _shoot(self):
-        previous = None
+        """Backup for the live video. Chrome sends no frames for a window that is covered
+        by others, so while the page changes without any, pictures are taken quickly."""
+        previous, quick = None, 0
         while self.running:
-            self._poke.clear()
+            if self._poke.is_set():
+                self._poke.clear()
+                quick = max(quick, 10)      # the user just did something
+            quick = max(0, quick - 1)
             try:
-                if self.page and self.engine.hub.clients:
-                    img = await self.page.screenshot(type="jpeg", quality=55, timeout=4000, caret="initial")
-                    if img != previous:
-                        previous = img
-                        self.last_shot = {"image": base64.b64encode(img).decode(), "url": self.page.url}
-                        await self.engine.emit("shot", self.last_shot)
+                if self.page and self.engine.hub.clients and time.monotonic() - self._framed > 1.5:
+                    img = await self.page.screenshot(type="jpeg", quality=60, timeout=4000, caret="initial")
+                    if img != previous and time.monotonic() - self._framed > 1.5:
+                        previous, quick = img, 20
+                        await self._show(base64.b64encode(img).decode(), self.page.url)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 pass
-            try:   # quick while the user is working in the page
-                await asyncio.wait_for(self._poke.wait(), 0.25 if time.monotonic() - self._touched < 4 else 0.8)
+            try:
+                await asyncio.wait_for(self._poke.wait(), 0.12 if quick else 2)
             except asyncio.TimeoutError:
                 pass
+
+    async def _point(self, loc, what: str):
+        """Show the user where the AI is about to act."""
+        try:
+            await loc.scroll_into_view_if_needed(timeout=2000)
+            box, size = await loc.bounding_box(timeout=2000), self.page.viewport_size
+            if box and size:
+                await self.engine.emit("point", {"x": (box["x"] + box["width"] / 2) / size["width"],
+                                                 "y": (box["y"] + box["height"] / 2) / size["height"], "what": what})
+                await asyncio.sleep(0.25)
+        except Exception:
+            pass      # only a hint
 
     # --- the user's own hands ----------------------------------------------
     async def user_input(self, events: list[dict]) -> dict | None:
@@ -220,7 +263,6 @@ class BrowserSession:
             except TimeoutError:
                 raise GuardError("The page isn't responding.") from None
             finally:
-                self._touched = time.monotonic()
                 self._poke.set()
             return found
 
@@ -271,7 +313,13 @@ class BrowserSession:
                 raise GuardError("Enter an http or https address.")
         try:
             if action == "goto":
-                await page.goto(url, wait_until="commit", timeout=30000)
+                try:
+                    await page.goto(url, wait_until="commit", timeout=30000)
+                except Exception as exc:
+                    if "interrupted by another navigation" not in str(exc):
+                        raise
+                    await asyncio.sleep(0.3)      # the error page of the address before this one came late
+                    await page.goto(url, wait_until="commit", timeout=30000)
             elif action == "back":
                 await page.go_back(wait_until="commit", timeout=15000)
             elif action == "forward":
@@ -285,7 +333,6 @@ class BrowserSession:
         except Exception as exc:
             raise GuardError("The page didn't load: " + str(exc).splitlines()[0][:200]) from exc
         finally:
-            self._touched = time.monotonic()
             self._poke.set()
             await self._changed()
 
@@ -383,6 +430,7 @@ class BrowserSession:
             await self._check_submit(info, what)
         elif is_destructive(info["label"], info["href"], info["name"]):
             await self.engine.confirm("destructive", what, f"On {self.page.url}")
+        await self._point(loc, "Click")
         await loc.click(timeout=6000)
         await self._settle()
         return await self.observe()
@@ -393,6 +441,7 @@ class BrowserSession:
             raise GuardError("passwords, codes, card details and files are for the user to enter")
         if submit:
             await self._check_submit(info, f"Send “{text[:80]}” in {info['name'] or info['label'] or 'a form'}")
+        await self._point(loc, "Type")
         await loc.fill(str(text), timeout=6000)
         if submit:
             await loc.press("Enter", timeout=6000)
@@ -401,6 +450,7 @@ class BrowserSession:
 
     async def select(self, ref: int, option: str) -> dict:
         loc, _ = await self._element(ref)
+        await self._point(loc, "Choose")
         await loc.select_option(label=str(option), timeout=6000)
         await self._settle()
         return await self.observe()

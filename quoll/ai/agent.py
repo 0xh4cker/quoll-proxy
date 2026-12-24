@@ -44,6 +44,8 @@ Your job now is to reach the goal in the user's first message.
 - First call update_plan with two to six concrete steps. Call it again when a step is done or the plan changes.
 - Do what the goal needs and nothing more. If it only asks you to look around or map something, don't attack \
 anything. If it asks for a test, change one thing at a time and compare with the original response.
+- The user is watching the browser. Do there whatever a visitor could do there: open pages, use menus, fill \
+forms. Use send_request and resend_flow for what a page can't do, such as changing an id or a header.
 - Fill forms with plain harmless test data. Leave anything that deletes, pays, messages real people or signs \
 out, unless the goal asks for exactly that.
 - Save real findings with annotate_flow.
@@ -354,7 +356,8 @@ class Agent:
                     finally:
                         self.idle.set()
                 self._reply(call, json.dumps(result, ensure_ascii=False)[:60_000])
-                yield {"type": "result", "name": name, "ok": "error" not in result, "text": _brief(name, result)}
+                yield {"type": "result", "name": name, "ok": "error" not in result, "text": _brief(name, result),
+                       "flow": (result.get("flow") or {}).get("id")}
                 now = hash((name, json.dumps(args, sort_keys=True), json.dumps(result, sort_keys=True)))
                 same, before = (same + 1 if now == before else 0), now
                 if name == "finish_goal" and "finished" in result and not self.interrupted:

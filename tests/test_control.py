@@ -27,6 +27,7 @@ class App(BaseHTTPRequestHandler):
         hits.append(("GET", self.headers["Host"].split(":")[0], self.path))
         if self.path.startswith("/api/orders"): self.out('[{"id":1042}]', "application/json")
         elif self.path == "/orders": self.out(NAV + "<h1>Orders</h1><form method=post action=/orders><input name=item placeholder='Item name'><button>Add order</button></form><script>fetch('/api/orders?page=1')</script>")
+        elif self.path.startswith("/moving"): self.out(NAV + "<h1 id=n>0</h1><script>let i=0;(function f(){n.textContent=++i;requestAnimationFrame(f)})()</script>")
         elif self.path == "/secret": self.out(NAV + "<h1>OFFSCOPE-PAGE</h1>")
         elif self.path == "/pad": self.out(NAV + """<div style='height:1800px'><h1>Pad</h1>
             <input id=t style='position:absolute;left:100px;top:200px;width:300px;height:30px'>
@@ -160,6 +161,25 @@ async def main():
     check("login works by hand with the window hidden, unseen by the model", free and typed == "HANDTYPED" and "HANDTYPED" not in said(), typed)
     check("bad keys, input and addresses are refused", all([await refused(inp([{"type": "key", "key": "Enter+x"}])), await refused(inp([{"type": "eval"}])), await refused(e.browser.user_nav("goto", "file:///etc/passwd")), await refused(e.browser.user_nav("goto", "javascript:1"))]))
 
+    # --- the live picture
+    shots, points = [], []
+    class Viewer:
+        async def send_text(self, m):
+            m = json.loads(m)
+            if m["event"] == "shot": shots.append((time.monotonic(), m["data"]["url"]))
+            if m["event"] == "point": points.append(m["data"])
+    viewer = Viewer(); e.hub.clients.add(viewer)
+    await e.browser.user_nav("goto", base + "/moving"); await asyncio.sleep(.7); shots.clear(); await asyncio.sleep(2)
+    check("a moving page is live video", 14 <= len(shots) <= 50, len(shots))
+    await e.browser.user_nav("goto", f"http://localhost:{app}/moving2"); await asyncio.sleep(.7); shots.clear(); await asyncio.sleep(1)
+    check("the video goes on after changing site", len(shots) >= 7 and "localhost" in shots[-1][1], len(shots))
+    await e.browser.page.evaluate("void window.open('/moving3')"); await asyncio.sleep(1); shots.clear(); await asyncio.sleep(1)
+    check("and follows a new tab", len(shots) >= 7 and all("moving3" in u for _, u in shots), (len(shots), shots[-1:]))
+    await e.browser.user_nav("close_tab"); await asyncio.sleep(.7); shots.clear(); await asyncio.sleep(3); check("and returns when it is closed", shots and "moving2" in shots[-1][1], len(shots))
+    await begin("Click it", ("open_page", {"url": base + "/orders"}), ref("Item name", "type_text", text="anchor"), flow_id); await done()
+    check("the window is told where the AI acts", points and points[-1]["what"] == "Type" and 0 < points[-1]["x"] < .2 and 0 < points[-1]["y"] < .3, points)
+    e.hub.clients.discard(viewer)
+
     # --- the same, through the window
     from playwright.async_api import async_playwright
     async with async_playwright() as pw:
@@ -200,7 +220,13 @@ async def main():
         await pg.click("#logExplore .final button"); await pg.wait_for_selector(".detail pre"); check("evidence opens the request", "/api/orders" in await pg.inner_text(".detail h3"))
         await pg.click("[data-view=browse]"); SCRIPT[:] = ["SLOW"]; await pg.fill("#sayText", "One more thing"); await pg.click("#sayGo"); await pg.click("#bStop"); await pg.wait_for_selector("#bMore:not([hidden])"); await shot("control-6-stopped")
         SCRIPT[:] = [("read_page", {}), flow_id]; await pg.click("#bMore"); await pg.wait_for_selector("#runTitle:text-is('Goal reached')"); check("a stopped goal can be resumed with one click", "Carry on with the goal" in said())
-        await pg.click("[data-view=browse]"); await pg.click("#bNew"); check("a new run can be started", await pg.is_visible("#bGo"))
+        await pg.click("[data-view=browse]")
+        SCRIPT[:] = [("open_page", {"url": base + "/orders"}), ("send_request", {"method": "GET", "url": base + "/api/orders?page=7"}), "SLOW", ("read_page", {}), ref("Item name", "type_text", text="buoy"), flow_id]
+        await pg.fill("#sayText", "Try page 7"); await pg.click("#sayGo"); await pg.wait_for_selector("#direct pre")
+        check("a direct request is shown on the left with its answer", "page=7" in await pg.inner_text("#direct b") and "1042" in await pg.inner_text("#direct pre")); await shot("control-7-direct")
+        await e.say("explore", "go on"); await pg.wait_for_selector("#point:not([hidden])"); await asyncio.sleep(.3); await shot("control-8-point")
+        check("the marker shows, and the panel makes way for the page", await pg.is_hidden("#direct") and await pg.get_attribute("#point", "data-what") == "Type"); await done()
+        await pg.click("#bNew"); check("a new run can be started", await pg.is_visible("#bGo"))
         await pg.set_viewport_size({"width": 1040, "height": 680}); await shot("control-5-small")
         check("no errors in the window", not errs, errs); await b.close()
     check("every conversation stayed valid for the provider", not bad, bad)

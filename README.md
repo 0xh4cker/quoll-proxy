@@ -47,8 +47,12 @@ sessions; delete the `browser` folder inside `~/.quoll-proxy` to clear it.
 - **Take over.** Click the live page and the AI pauses. Click, type, scroll and drag as in any browser, then choose
   *Hand back to the AI*, or just send an instruction. While you have the page you can open any address, also outside
   the scope; the AI still can't see those pages.
+- **See what it does.** The page is live video, with a marker where the AI clicks and types. Requests it sends without
+  the page, which a browser never shows, appear in a panel over the page with their response.
 
 ![Taking over: the AI is paused while you use the page](docs/take-over.png)
+
+![A request the AI sent without the page, shown with its response](docs/direct-request.png)
 
 ## What's in the window
 

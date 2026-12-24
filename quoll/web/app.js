@@ -379,6 +379,39 @@ pick.onclick = e => { if (e.target.tagName === "OPTION" && !e.target.disabled) c
 pick.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); choose(); } else if (e.key === "Escape") { pick.hidden = true; keys.focus({preventScroll: true}); } };
 pick.onblur = () => pick.hidden = true;
 
+// Where the AI clicks, and the requests it makes without the page.
+let pointTimer;
+function showPoint(p) {
+  const el = $("point"), img = $("shot").getBoundingClientRect(), box = page.getBoundingClientRect();
+  el.hidden = true; void el.offsetWidth;      // restart the animation
+  el.style.left = img.left - box.left + img.width * p.x + "px"; el.style.top = img.top - box.top + img.height * p.y + "px";
+  el.dataset.what = p.what; el.hidden = false;
+  clearTimeout(pointTimer); pointTimer = setTimeout(() => el.hidden = true, 1400);
+}
+const OFF_PAGE = {send_request: "The AI is sending a request directly, without the page", resend_flow: "The AI is sending a captured request again", get_flow: "The AI is reading a captured request"};
+const ON_PAGE = ["open_page", "read_page", "click", "type_text", "select_option", "scroll", "go_back", "ask_user_to_log_in"];
+let direct = 0;
+async function showDirect(ev) {
+  const el = $("direct"), title = OFF_PAGE[ev.name];
+  if (ev.mode !== "explore") return;
+  if (["final", "stopped", "error", "start"].includes(ev.type) || ev.type === "call" && ON_PAGE.includes(ev.name)) { direct++; el.hidden = true; return; }
+  if (!title || ev.type !== "call" && ev.type !== "result") return;
+  const turn = ++direct, close = h("button", {type: "button", class: "x", "aria-label": "Close", onclick: () => { direct++; el.hidden = true; }}, "×");
+  const top = h("div", {class: "line"}, h("p", {class: "grow"}, title), close);
+  if (ev.type === "call") {
+    const v = VERBS[ev.name](ev.args);
+    fill(el, top, h("b", {}, v.filter(Boolean).join(""))); el.hidden = false; return;
+  }
+  if (!ev.ok) { fill(el, top, h("b", {class: "bad"}, ev.text)); el.hidden = false; return; }
+  const f = ev.flow && await api("flows/" + ev.flow).catch(() => null);
+  if (!f || turn !== direct) return;
+  const body = f.response ? bodyText(f.response.body, headerOf(f.response, "content-type")) : "";
+  fill(el, top, h("b", {}, `${f.request.method} ${f.request.url} `, h("span", {class: stClass({status: f.response?.status_code, state: f.state})}, f.response ? f.response.status_code : f.error || "No response")),
+    body ? h("pre", {class: "mono"}, body.slice(0, 3000)) : null,
+    h("div", {class: "line"}, h("button", {type: "button", class: "quiet small", style: "margin-top:8px", onclick: () => { show("traffic"); open_(f.id); }}, `Open #${f.id} in Traffic`)));
+  el.hidden = false;
+}
+
 const nav = async (action, url) => { if (!S.run.your_turn) await takeOver(); applyStatus(await api("browser/nav", {action, url})); };
 document.querySelectorAll("[data-nav]").forEach(b => b.onclick = guard(() => nav(b.dataset.nav)));
 $("navForm").onsubmit = guard(async () => { const url = $("liveUrl").value.trim(); if (url) { $("liveUrl").blur(); await nav("goto", url); } });
@@ -437,7 +470,8 @@ function connect() {
     else if (event === "shot") { $("shot").src = "data:image/jpeg;base64," + data.image; page.hidden = false; $("blank").hidden = true; setIf($("liveUrl"), data.url === "about:blank" ? "" : data.url); }
     else if (event === "plan") { S.run.plan = data.plan; drawPlan(data.plan); }
     else if (event === "intercept") { $("nHeld").textContent = data.count || ""; if (view === "held") loadHeld(); }
-    else if (event === "ai") { logEvent(data); if (data.type === "call" && S?.run.mode === "explore") $("liveDot").className = "dot ai"; }
+    else if (event === "point") showPoint(data);
+    else if (event === "ai") { logEvent(data); showDirect(data); if (data.type === "call" && S?.run.mode === "explore") $("liveDot").className = "dot ai"; }
     else if (event === "approvals") { dock(data.pending); api("status").then(applyStatus).catch(() => {}); }
   };
   ws.onclose = () => setTimeout(connect, 1500);
