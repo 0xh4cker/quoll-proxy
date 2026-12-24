@@ -8,16 +8,31 @@ tools before you start an auto-browse on it.
 
 ![The AI working toward a goal in a demo app, with its plan on the right](docs/auto-browse.png)
 
-## Start
+## Install
 
-Needs Python 3.11 or newer.
+You need [Python 3.11 or newer](https://www.python.org/downloads/) and about 1.5 GB of free space.
 
+    git clone https://github.com/xitmakes/quoll-proxy.git
+    cd quoll-proxy
+
+Without git, choose **Code > Download ZIP** on GitHub and unpack it. Then start Quoll:
+
+- **Linux and macOS:** `./start.sh`
 - **Windows:** double-click `start.bat`
-- **macOS and Linux:** run `./start.sh`
-- On Linux the window may also need `sudo apt install libxcb-cursor0`
 
-The first start downloads what it needs. The proxy uses port 8081 and the interface port 8001. If 8081 is taken, add `--proxy-port 8082`.
-`--no-window` prints an address to open in a normal browser instead.
+The first start downloads everything into this folder, which can take a while. After that the same command just opens
+Quoll. On Debian and Ubuntu, install these first: `sudo apt install python3-venv libxcb-cursor0`
+
+If your system's Python is older than 3.11 (Ubuntu 22.04, for example), install [uv](https://docs.astral.sh/uv/) and
+`start.sh` gets a newer one by itself.
+
+It is developed and tested on Linux. Windows and macOS should work but haven't been tested yet, so please open an
+issue if something breaks.
+
+- The proxy uses port 8081 and the interface port 8001. If they are taken: `./start.sh --proxy-port 8082 --ui-port 8002`
+- `--no-window` prints an address to open in a normal browser instead.
+- **Update:** `git pull`, then start it again. If it then complains about a missing package, delete the `.venv` folder.
+- **Uninstall:** delete this folder and `~/.quoll-proxy`, and remove Quoll's certificate wherever you trusted it.
 
 ## First run
 

@@ -9,7 +9,12 @@ if [ ! -f .venv/ready ]; then
       if "$py" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then break; fi
       py=
     done
-    if [ -n "$py" ]; then "$py" -m venv .venv
+    if [ -n "$py" ]; then
+      "$py" -m venv .venv || {
+        rm -rf .venv
+        echo "Python couldn't set up its environment. On Debian and Ubuntu, run: sudo apt install python3-venv" >&2
+        exit 1
+      }
     elif command -v uv >/dev/null; then uv venv --seed --python 3.12 .venv
     else echo "Quoll needs Python 3.11 or newer." >&2; exit 1
     fi

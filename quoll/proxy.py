@@ -239,7 +239,9 @@ class QuollProxy:
     def _refusal(self, req: Request) -> str:
         if req.host.lower() in _LOOPBACK and req.port in self.reserved_ports:
             return "Quoll's own control panel can't be opened through the proxy."
-        if self.nav_guard and _is_navigation(req) and not self.nav_guard(req.host):
+        # Chrome asks for a site's icon by itself, even when the page was refused.
+        if self.nav_guard and (_is_navigation(req) or req.path.split("?")[0] == "/favicon.ico") \
+                and not self.nav_guard(req.host):
             return f"{req.host} is outside the scope you set."
         return ""
 
