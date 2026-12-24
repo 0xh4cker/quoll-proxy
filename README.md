@@ -1,0 +1,73 @@
+# Quoll
+
+An intercepting HTTP(S) proxy with its own desktop window, its own browser, and an AI that can drive both.
+Works with DeepSeek or any other service that has an OpenAI-style chat API and tool calls, including local models.
+
+**Use it only on apps you own or have permission to test.** Check that a bug bounty program allows automated
+tools before you start an auto-browse on it.
+
+## Start
+
+Needs Python 3.11 or newer.
+
+- **Windows:** double-click `start.bat`
+- **macOS and Linux:** run `./start.sh`
+- On Linux the window may also need `sudo apt install libxcb-cursor0`
+
+The first start downloads what it needs. The proxy uses port 8081 and the interface port 8001. If 8081 is taken, add `--proxy-port 8082`.
+`--no-window` prints an address to open in a normal browser instead.
+
+## First run
+
+1. **Setup > AI model:** pick a provider, paste your key, choose *Save and test*. *Load models* lists what your key can use.
+2. **Setup > Scope:** add the hosts you may test, such as `app.example.com` or `*.example.com`.
+3. **Auto-browse:** enter a start address and choose *Start browsing*.
+
+For an app with a login, keep *Show the browser window* on. Choose *Open browser*, log in yourself, then start.
+The AI can also pause and ask you to log in. It never types passwords. The browser stays signed in between
+sessions; delete the `browser` folder inside `~/.quoll-proxy` to clear it.
+
+## What's in the window
+
+| | |
+|---|---|
+| Auto-browse | The AI explores the app while you watch, and every request is recorded |
+| Traffic | All requests, with filters. The spots along the top are the same list: click one to open it |
+| Held | Stop requests or responses, edit them, then forward or drop |
+| Replay | Change a request and send it again |
+| Ask AI | Give it tasks on the captured traffic: read, compare, replay, hold, browse |
+| Setup | Model, scope, permissions, match and replace, certificate |
+
+## Limits on the AI
+
+These are enforced in code (`quoll/guard.py`, `quoll/ai/tools.py`), not just asked for in the prompt.
+
+- It can't see traffic from, open pages on, or send requests to hosts outside your scope. Redirects are caught too.
+  Pages it opens still load their own third-party files, as in any browser.
+- It can't change the scope. An empty scope means it can't do anything.
+- Sending forms and non-GET requests asks you first. You can turn that off.
+- Anything that looks like deleting, paying or signing out always asks. This goes by words in the button or address,
+  in English, so an oddly named button can get past it. Use a test account.
+- Cookies, tokens and passwords are masked before traffic goes to the model. This catches common formats, not every
+  possible one. The rest of the in-scope traffic does go to your AI provider. Use a local model if it must not.
+
+## Using another browser or a phone
+
+Set its HTTP and HTTPS proxy to `127.0.0.1:8081` and trust the certificate from *Setup*. For a phone, start with
+`--host 0.0.0.0` on a network you trust, because anyone on it can then use the proxy. Never share
+`~/.quoll-proxy/certs/quoll-ca.key`, and remove the certificate from your devices when you're done.
+
+## Not supported yet
+
+- HTTP/2 (apps fall back to HTTP/1.1) and live event streams (SSE)
+- Recording WebSocket messages. They pass through, so apps keep working
+- Saving traffic between sessions
+- AI control inside iframes and shadow DOM
+- Quoll doesn't check the certificates of the sites it connects to
+
+## Tests
+
+    python tests/test_proxy.py
+    python tests/test_ai.py
+
+Fonts: Bricolage Grotesque and JetBrains Mono, SIL Open Font License (`quoll/web/FONT-LICENSES.txt`).

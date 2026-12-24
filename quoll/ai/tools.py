@@ -1,0 +1,252 @@
+"""
+Everything the AI can do, and the checks each action goes through.
+
+There is no shell, no file access and no tool for changing scope. Hosts outside
+the scope are invisible and unreachable from here, whatever the model asks for.
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import time
+from urllib.parse import urlsplit
+
+from ..guard import GuardError, MASK, apply_overrides, clean_glob, flow_for_ai, is_destructive
+from ..interceptor import MatchReplaceRule
+from ..models import Request
+
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _tool(name, desc, props=None, required=()):
+    return {"type": "function", "function": {"name": name, "description": desc, "parameters": {
+        "type": "object", "properties": props or {}, "required": list(required)}}}
+
+
+INT, STR, BOOL = {"type": "integer"}, {"type": "string"}, {"type": "boolean"}
+PAIRS = {"type": "array", "items": {"type": "object", "properties": {"find": STR, "replace": STR},
+                                     "required": ["find", "replace"]}}
+CHANGES = {
+    "method": STR, "path": {"type": "string", "description": "new path and query, starting with /"},
+    "path_replace": PAIRS,
+    "set_headers": {"type": "object", "description": "header name to value"},
+    "remove_headers": {"type": "array", "items": STR},
+    "body": STR, "body_replace": PAIRS,
+}
+
+BROWSER_TOOLS = [
+    _tool("open_page", "Open an in-scope address in the browser. Returns the page.", {"url": STR}, ["url"]),
+    _tool("read_page", "Read the current page again: text and numbered elements."),
+    _tool("click", "Click an element by its ref number.", {"ref": INT}, ["ref"]),
+    _tool("type_text", "Fill a field by ref. Set submit to press Enter afterwards.",
+          {"ref": INT, "text": STR, "submit": BOOL}, ["ref", "text"]),
+    _tool("select_option", "Choose an option of a dropdown by its text.", {"ref": INT, "option": STR}, ["ref", "option"]),
+    _tool("scroll", "Scroll the page.", {"direction": {"type": "string", "enum": ["down", "up"]}}),
+    _tool("go_back", "Go back one page."),
+    _tool("ask_user_to_log_in", "Pause so the user can sign in by hand in the browser window. "
+          "Only call this on a login page when an account is needed."),
+]
+READ_TOOLS = [
+    _tool("list_flows", "List captured in-scope requests, newest first.", {
+        "limit": INT, "host": STR, "method": STR, "status": INT,
+        "contains": {"type": "string", "description": "text in the address or bodies"}}),
+    _tool("get_flow", "Full request and response of one flow.", {"id": INT}, ["id"]),
+    _tool("annotate_flow", "Save a note or tags on a flow, e.g. a finding with its evidence.",
+          {"id": INT, "note": STR, "tags": {"type": "array", "items": STR}}, ["id"]),
+]
+CONTROL_TOOLS = [
+    _tool("send_request", "Send a new request to an in-scope address.", {
+        "method": STR, "url": STR, "headers": {"type": "object"}, "body": STR}, ["method", "url"]),
+    _tool("resend_flow", f"Send a captured request again with changes, and compare it with the original. "
+          f"Real values behind {MASK} are kept automatically unless you replace them.",
+          {"id": INT, "changes": {"type": "object", "properties": CHANGES}}, ["id"]),
+    _tool("set_intercept", "Turn holding of requests or responses on or off.", {"requests": BOOL, "responses": BOOL}),
+    _tool("list_held", "List held in-scope requests and responses."),
+    _tool("decide_held", "Forward a held item, optionally changed, or drop it.", {
+        "id": INT, "action": {"type": "string", "enum": ["forward", "drop"]},
+        "changes": {"type": "object", "properties": {**CHANGES, "status_code": INT}}}, ["id", "action"]),
+    _tool("add_rule", "Add a match and replace rule for in-scope traffic. pattern is a regex.", {
+        "part": {"type": "string", "enum": ["request-header", "request-body", "response-header", "response-body"]},
+        "pattern": STR, "replacement": STR, "host": {"type": "string", "description": "in-scope host or *.host"},
+        "name": STR}, ["part", "pattern", "replacement", "host"]),
+]
+
+TOOLSETS = {
+    "explore": BROWSER_TOOLS + READ_TOOLS,
+    "operate": READ_TOOLS + CONTROL_TOOLS + BROWSER_TOOLS,
+}
+
+
+class Dispatcher:
+    def __init__(self, engine):
+        self.e = engine
+        self._last_send = 0.0
+
+    async def call(self, mode: str, name: str, args: dict) -> dict:
+        if name not in {t["function"]["name"] for t in TOOLSETS[mode]}:
+            return {"error": f"there is no tool called {name}"}
+        if not self.e.interceptor.scope:
+            return {"error": "no scope is set. Ask the user to add their target in Quoll first."}
+        try:
+            return await getattr(self, f"_t_{name}")(args)
+        except GuardError as exc:
+            return {"error": str(exc)}
+        except KeyError as exc:
+            return {"error": f"missing argument {exc}"}
+        except Exception as exc:
+            return {"error": f"{type(exc).__name__}: {str(exc).splitlines()[0][:300] if str(exc) else ''}"}
+
+    # --- helpers -----------------------------------------------------------
+    def _flow(self, a):
+        flow = self.e.history.get(int(a["id"]))
+        if not flow or not self.e.interceptor.ai_allowed(flow.request.host):
+            raise GuardError(f"flow {a['id']} doesn't exist or is out of scope")
+        return flow
+
+    def _view(self, flow, **kw):
+        return flow_for_ai(flow, self.e.settings["redact"], **kw)
+
+    async def _send(self, req: Request):
+        self.e.require_scope(req.host)
+        what = f"{req.method} {req.url}"
+        body = req.body[:1200].decode("utf-8", "replace")
+        if req.method == "DELETE" or is_destructive(urlsplit(req.url).path):
+            await self.e.confirm("destructive", f"Send {what}", body)
+        elif req.method not in SAFE_METHODS:
+            await self.e.confirm("write", f"Send {what}", body)
+        wait = self.e.settings["ai_delay"] - (time.monotonic() - self._last_send)
+        if wait > 0:
+            await asyncio.sleep(wait)
+        self._last_send = time.monotonic()
+        return await self.e.repeater.send_built(req, source="ai")
+
+    # --- browser -----------------------------------------------------------
+    async def _browser(self):
+        if not self.e.browser.running:
+            await self.e.browser.start(self.e.settings["show_browser"])
+        self.e.browser.ai_driving = True
+        return self.e.browser
+
+    async def _t_open_page(self, a):
+        return await (await self._browser()).goto(a["url"])
+
+    async def _t_read_page(self, a):
+        b = await self._browser()
+        host = urlsplit(b.page.url).hostname if b.page else ""
+        if not host:
+            raise GuardError("no page is open yet. Use open_page.")
+        self.e.require_scope(host)
+        return await b.observe()
+
+    async def _on_page(self):
+        """Actions need an in-scope page, not one the user left open elsewhere."""
+        b = await self._browser()
+        self.e.require_scope((urlsplit(b.page.url).hostname if b.page else "") or "")
+        return b
+
+    async def _t_click(self, a):
+        return await (await self._on_page()).click(a["ref"])
+
+    async def _t_type_text(self, a):
+        return await (await self._on_page()).type(a["ref"], a["text"], bool(a.get("submit")))
+
+    async def _t_select_option(self, a):
+        return await (await self._on_page()).select(a["ref"], a["option"])
+
+    async def _t_scroll(self, a):
+        return await (await self._on_page()).scroll(a.get("direction", "down"))
+
+    async def _t_go_back(self, a):
+        return await (await self._browser()).back()
+
+    async def _t_ask_user_to_log_in(self, a):
+        return await (await self._browser()).wait_for_login()
+
+    # --- traffic -----------------------------------------------------------
+    async def _t_list_flows(self, a):
+        rows = self.e.history.list(
+            limit=min(int(a.get("limit") or 40), 150), host=a.get("host"), method=a.get("method"),
+            status=a.get("status"), contains=a.get("contains"), allow=self.e.interceptor.ai_allowed)
+        keep = ("id", "method", "status", "length", "mime", "state", "source", "tags", "notes")
+        out = []
+        for r in rows:
+            view = self._view(self.e.history.get(r["id"]), body_limit=0)
+            out.append({**{k: r[k] for k in keep if r[k]}, "url": view["url"][:300]})
+        return {"flows": out}
+
+    async def _t_get_flow(self, a):
+        return {"flow": self._view(self._flow(a))}
+
+    async def _t_annotate_flow(self, a):
+        flow = self._flow(a)
+        if a.get("note"):
+            flow.notes = str(a["note"])[:4000]
+        for t in a.get("tags") or []:
+            if str(t) not in flow.tags:
+                flow.tags.append(str(t)[:40])
+        await self.e.history.notify(flow)
+        return {"saved": True}
+
+    async def _t_send_request(self, a):
+        p = urlsplit(a["url"])
+        if p.scheme not in ("http", "https") or not p.hostname:
+            raise GuardError("url must be a full http or https address")
+        headers = [(k, str(v)) for k, v in (a.get("headers") or {}).items() if k.lower() != "host"]
+        if any(MASK in v for _, v in headers) or MASK in (a.get("body") or "") + a["url"]:
+            raise GuardError(f"{MASK} is a placeholder. Use resend_flow to keep the real value.")
+        port = p.port or (443 if p.scheme == "https" else 80)
+        req = Request(method=str(a["method"]).upper(), scheme=p.scheme, host=p.hostname, port=port,
+                      path=(p.path or "/") + (f"?{p.query}" if p.query else ""),
+                      headers=headers, body=(a.get("body") or "").encode())
+        return {"flow": self._view(await self._send(req))}
+
+    async def _t_resend_flow(self, a):
+        base = self._flow(a)
+        req = copy.deepcopy(base.request)
+        apply_overrides(req, a.get("changes") or {})
+        flow = await self._send(req)
+        out = {"flow": self._view(flow)}
+        if base.response and flow.response:
+            out["compared_with_original"] = {
+                "status": [base.response.status_code, flow.response.status_code],
+                "length": [len(base.response.body), len(flow.response.body)],
+                "same_body": base.response.body == flow.response.body}
+        return out
+
+    # --- interception ------------------------------------------------------
+    async def _t_set_intercept(self, a):
+        await self.e.set_intercept(a.get("requests"), a.get("responses"))
+        return self.e.intercept_state()
+
+    async def _t_list_held(self, a):
+        return {"held": [{"phase": phase, **self._view(f, body_limit=4000)}
+                         for f, _, phase in self.e.interceptor._waiting.values()
+                         if self.e.interceptor.ai_allowed(f.request.host)]}
+
+    async def _t_decide_held(self, a):
+        flow = self._flow(a)
+        entry = self.e.interceptor.get_pending(flow.id)
+        if not entry:
+            raise GuardError(f"flow {flow.id} isn't being held")
+        if a["action"] == "forward" and a.get("changes"):
+            msg = flow.request if entry[2] == "request" else flow.response
+            trial = copy.deepcopy(msg)
+            apply_overrides(trial, a["changes"])   # fail before touching the real one
+            if entry[2] == "request" and (trial.method == "DELETE" or is_destructive(trial.path)):
+                await self.e.confirm("destructive", f"Forward {trial.method} {trial.url}")
+            msg.__dict__.update(trial.__dict__)
+        return {"done": self.e.interceptor.decide(flow.id, "drop" if a["action"] == "drop" else "forward")}
+
+    async def _t_add_rule(self, a):
+        try:
+            glob = clean_glob(a["host"])
+        except ValueError as exc:
+            raise GuardError(str(exc)) from exc
+        self.e.require_scope(glob.replace("*", "any"))
+        await self.e.confirm("write", f"Add a rule to {glob}",
+                             f"{a['part']}: replace /{a['pattern']}/ with “{a['replacement']}”")
+        rule = MatchReplaceRule(name=str(a.get("name") or "Added by the AI"), part=a["part"], pattern=a["pattern"],
+                                replacement=a["replacement"], host_glob=glob, by_ai=True)
+        self.e.interceptor.match_replace.append(rule)
+        await self.e.emit("status", self.e.status())
+        return {"rule": rule.to_dict()}
