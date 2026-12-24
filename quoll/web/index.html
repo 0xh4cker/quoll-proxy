@@ -128,8 +128,14 @@
             <label>API key<input id="pKey" type="password" autocomplete="off"></label>
             <label>Model<div class="line"><input id="pModel" class="mono" list="models" spellcheck="false" required><datalist id="models"></datalist><button type="button" class="quiet" id="pList">Load models</button></div></label>
             <label class="opt"><input type="checkbox" data-set="remember_key"><span>Remember the key on this computer<small>Saved as plain text in your Quoll folder, readable only by your account.</small></span></label>
+            <fieldset class="price"><legend>Price in dollars per million tokens</legend>
+              <div class="line"><label>New input<input id="prIn" type="number" min="0" step="any"></label><label>Cached input<input id="prHit" type="number" min="0" step="any"></label><label>Output<input id="prOut" type="number" min="0" step="any"></label></div>
+              <small id="prNote"></small></fieldset>
             <div class="line"><button class="main">Save and test</button><span id="pNote" class="note"></span></div>
           </form>
+          <h2>What the AI has cost</h2>
+          <p id="spent"></p>
+          <label class="inline">Pause each time a run has cost $ <input type="number" id="budget" min="0" step="any" placeholder="No limit"></label>
           <h2>Use your own browser or phone</h2>
           <p>Quoll's built-in browser needs no setup. For any other, set its HTTP and HTTPS proxy to <b class="mono" id="addrText"></b>, then install and trust Quoll's certificate. Remove it when you finish testing.</p>
           <a class="btn quiet" href="/ca.crt" download="quoll-proxy-ca.crt">Download certificate</a>

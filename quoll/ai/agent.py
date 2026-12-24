@@ -77,6 +77,8 @@ BLOCKS = 3      # how often the AI must run into a wall before it may stop and a
 # A long run outgrows what a model can read. Past this many characters the AI
 # writes notes for itself and carries on from those.
 ROOM = 240_000
+TIGHT = 0.85         # sum up when shortening old results leaves more than this much of the room taken
+BATCH = 120_000      # old tool results are shortened once they add up to this many characters
 NOTES = """This conversation is getting too long, so it will be replaced by your notes. Don't call tools. \
 Write the notes you need to carry on without repeating work: what is done, what you found (with flow ids and the \
 evidence), accounts and test data you created, what didn't work, which areas are left, and the exact next step. \
@@ -221,11 +223,16 @@ class Agent:
         self.room = max(self.room, 2 * len(json.dumps(self.messages, ensure_ascii=False)))
         return True
 
-    def _trim(self):
-        """Only the newest tool results stay in full; old pages are dead weight."""
-        results = [m for m in self.messages if m["role"] == "tool"]
-        for m in results[:-4]:
-            if len(m["content"]) > 900:
+    def _size(self) -> int:
+        return len(json.dumps(self.messages, ensure_ascii=False))
+
+    def _trim(self, now: bool = False):
+        """Shorten old tool results, many at once and not often. Providers charge far less for text that
+        starts the same as last time, and every change to an old message makes the rest full price again."""
+        old = [m for m in self.messages if m["role"] == "tool"][:-4]
+        long = [m for m in old if len(m["content"]) > 900]
+        if now or sum(len(m["content"]) for m in long) > min(BATCH, self.room // 2):
+            for m in long:
                 m["content"] = m["content"][:600] + " …(older result shortened)"
 
     async def run(self, user_message: str) -> AsyncIterator[dict]:
@@ -246,6 +253,15 @@ class Agent:
                     self.messages.asks.append(news)
                 same, blocks, claimed = 0, 0, False
                 limit = max(limit, step + min(10, self.max_steps))   # room to act on it
+            budget = self.dispatcher.e.settings["budget"]
+            if budget and (self.client.cost >= budget or self.client.unpriced):
+                self.closed = True
+                yield self._final(f"This has cost about ${self.client.cost:.2f}, and you set a limit of ${budget:.2f}. "
+                                  "Keep going, or send an instruction, to spend up to that much again."
+                                  if self.client.cost >= budget else
+                                  "You set a spending limit, but the provider didn't say how much this used, so the AI "
+                                  "stopped. Clear the limit in Setup to go on without one.", "budget")
+                return
             step += 1
             self._trim()
             last, mark = step >= limit, len(self.messages)
@@ -254,8 +270,9 @@ class Agent:
                     "Don't call tools. Write your summary now.")})
             yield {"type": "step", "tokens": self.client.tokens}
             try:
-                if len(json.dumps(self.messages, ensure_ascii=False)) > self.room:
-                    if await self._condense():
+                if self._size() > self.room:
+                    self._trim(now=True)      # often enough by itself
+                    if self._size() > self.room * TIGHT and await self._condense():
                         mark = len(self.messages)
                         yield {"type": "note", "text": "The AI summed up its work so far to make room."}
                 msg = None if self.interrupted else await self._think()

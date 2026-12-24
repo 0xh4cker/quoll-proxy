@@ -2,7 +2,7 @@
 Runs that go on for a long time: no step limit, long conversations, outages, loops and memory.
 Uses a scripted model and no browser.   python tests/test_long.py
 """
-import asyncio, json, os, sys, tempfile, threading, time
+import asyncio, calendar, json, os, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -19,6 +19,7 @@ class Model(BaseHTTPRequestHandler):
     play = None          # (number of the request, messages) -> text, (tool, arguments) or an int for an HTTP error
     window = 10**9       # characters this model can read
     judge_window = 10**9
+    usage = {"total_tokens": 10}
     def log_message(self, *a): pass
     def do_POST(self):
         raw = self.rfile.read(int(self.headers["Content-Length"])).decode(); msgs = json.loads(raw)["messages"]
@@ -39,7 +40,7 @@ class Model(BaseHTTPRequestHandler):
         else:
             code, msg = 200, {"role": "assistant", "content": step if isinstance(step, str) else None}
             if not isinstance(step, str): msg["tool_calls"] = [{"id": f"c{len(seen)}", "type": "function", "function": {"name": step[0], "arguments": json.dumps(step[1])}}]
-            out = {"choices": [{"message": msg}], "usage": {"total_tokens": 10}}
+            out = {"choices": [{"message": msg}], "usage": Model.usage}
         b = json.dumps(out).encode(); self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
 
 FINISH = ("finish_goal", {"checks": [{"requirement": "r", "proof": "p"}], "summary": "All done"})
@@ -101,6 +102,42 @@ async def main():
     await run("Loop", lambda n, m: look("same")); final = log()[-1]
     check("an AI stuck on one action is warned, then stopped", len(seen) == 25 and "kept repeating" in final["text"] and "Try something else" in json.dumps(seen[-1]), (len(seen), final))
     check("every conversation stayed valid for the provider", not bad, bad[:3])
+
+    # --- what it costs
+    from quoll.ai.providers import LLMClient, ProviderConfig
+    ds = ProviderConfig(); at = lambda day, hour: calendar.timegm((2026, 12, day, hour, 0, 0)); peak, night, weekend = at(24, 8), at(24, 12), at(27, 8)      # a Thursday and a Sunday
+    check("DeepSeek's peak and off-peak prices are known", ds.price(peak) == (.30, .006, 1.20) and ds.price(night) == ds.price(weekend) == (.15, .003, .60), (ds.price(peak), ds.price(night), ds.price(weekend)))
+    c = LLMClient(ds); ds.own_price = [.30, .006, 1.20]
+    c._count({"prompt_tokens": 16_873_602, "prompt_cache_hit_tokens": 12_362_112, "completion_tokens": 250_568, "total_tokens": 17_124_170})
+    check("a real DeepSeek bill comes out right", abs(c.cost - 1.728301) < 1e-5 and c.tokens == 17_124_170 and not c.unpriced, c.cost)
+    o = LLMClient(ProviderConfig("https://api.openai.com/v1", "x")); used = {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100, "prompt_tokens_details": {"cached_tokens": 400}}
+    o._count(used); unknown = (o.cost, o.unpriced); o.config.own_price = [1, .5, 2]; o._count(used)
+    check("other providers need a price, and then count too", unknown == (0, 1100) and abs(o.cost - (600 + 200 + 200) / 1e6) < 1e-12, (unknown, o.cost))
+
+    sent = []
+    async def reads(self, messages, tools=None):      # a provider that remembers the previous request
+        now = json.dumps(messages, ensure_ascii=False)[:-1]; before = sent[-1][0] if sent else ""
+        sent.append((now, len(os.path.commonprefix([now, before])))); n = len(sent)
+        return {"content": "done"} if n > 120 else {"content": "", "tool_calls": [{"id": f"c{n}", "type": "function", "function": {"name": "list_flows", "arguments": json.dumps({"contains": str(n)})}}]}
+    async def big(mode, name, a): return {"text": a["contains"] * (3000 + int(a["contains"]) * 37 % 9000 // len(a["contains"]))}
+    keep, LLMClient.chat = LLMClient.chat, reads; e.dispatcher.call = big
+    async for _ in agent_module.Agent(e.dispatcher, e.provider, "operate").run("Go"): pass
+    LLMClient.chat = keep; del e.dispatcher.call; share = sum(x[1] for x in sent) / sum(len(x[0]) for x in sent)
+    check("most of each request repeats the last one, so providers charge less", share > .85 and max(len(x[0]) for x in sent) < 260_000, (share, max(len(x[0]) for x in sent)))
+
+    e.provider.own_price = [0, 0, 100]; e.settings["budget"] = .005; before = dict(e.spent); Model.usage = {"prompt_tokens": 5, "completion_tokens": 10, "total_tokens": 15}      # a tenth of a cent each
+    await run("Spend", lambda n, m: look(n)); r = e.status()["run"]
+    check("a run pauses at the spending limit", len(seen) == 5 and r["ended"] == "budget" and abs(r["cost"] - .005) < 1e-9 and "$0.01" in log()[-1]["text"], (len(seen), r, log()[-1]))
+    seen.clear(); await e.say("explore", "Carry on"); await e.task; r = e.status()["run"]
+    check("keeping going allows that much again", len(seen) == 5 and abs(r["cost"] - .01) < 1e-9 and r["ended"] == "budget", (len(seen), r))
+    seen.clear(); await e.start_run("operate", "Ask"); await e.task; check("Ask AI has the same limit and counts in the total", len(seen) == 5 and abs(e.spent["cost"] - before["cost"] - .015) < 1e-9, (len(seen), e.spent))
+    Model.usage = {"total_tokens": 10}; await run("No numbers", lambda n, m: look(n)); check("a limit that can't be checked stops the run", len(seen) == 1 and "didn't say" in log()[-1]["text"], log()[-1])
+    e.provider.base_url = "https://api.example.com/v1"
+    try: await run("x", lambda n, m: FINISH); told = ""
+    except Exception as x: told = str(x)
+    check("a limit with an unknown price is refused at the start", "doesn't know what this model costs" in told, told)
+    e.settings["budget"] = 0; e.save(); await e.stop(); again = Engine(proxy_port=0, data_dir=e.dir)
+    check("the total and the prices survive a restart", again.spent == e.spent and again.provider.prices == e.provider.prices and again.spent["cost"] > 0, (again.spent, e.spent)); again.store.close()
 
     h = History(max_flows=100, max_bytes=10_000)
     first = flow(0, 500, notes="finding"); h.record(first); await h.notify(first)

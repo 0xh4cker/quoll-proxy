@@ -56,7 +56,9 @@ function applyStatus(s) {
   $("addrText").textContent = `${s.proxy.host}:${s.proxy.port}`;
   $("model").textContent = s.provider.model || "No model chosen";
   document.querySelectorAll("[data-set]").forEach(c => c.checked = s.settings[c.dataset.set]);
-  setIf($("delay"), s.settings.ai_delay);
+  setIf($("delay"), s.settings.ai_delay); setIf($("budget"), s.settings.budget || "");
+  const x = s.spent, day = new Date(x.since * 1000).toLocaleDateString(undefined, {day: "numeric", month: "long", year: "numeric"});
+  $("spent").textContent = !x.tokens ? "Nothing yet." : `${x.cost || !x.unpriced ? `About ${money(x.cost)}, for ${short(x.tokens - x.unpriced)} tokens` : ""}${x.unpriced ? `${x.cost ? ", plus " : ""}${short(x.unpriced)} tokens at a price Quoll doesn't know` : ""}. Counted since ${day}. Your provider's own bill is what counts.`;
   if (s.save_problem && s.save_problem !== $("saveProblem").textContent) toast(s.save_problem);
   $("saveProblem").textContent = s.save_problem; $("saveProblem").hidden = !s.save_problem;
   fill($("scopeList"), s.scope.map(g => h("li", {}, g, h("button", {class: "x", "aria-label": `Remove ${g}`,
@@ -64,7 +66,7 @@ function applyStatus(s) {
   fill($("rules"), s.rules.map(r => h("li", {}, h("span", {class: "grow"}, r.part.replace("-", " "), ": ",
     h("code", {}, r.pattern), " becomes ", h("code", {}, r.replacement || "(nothing)"), ` on ${r.host_glob === "*" ? "all hosts" : r.host_glob}`, r.by_ai ? " (added by the AI)" : ""),
     h("button", {class: "x", "aria-label": "Remove rule", onclick: guard(async () => applyStatus(await api("rules/" + r.id, undefined, "DELETE")))}, "×"))));
-  if (first) { $("pUrl").value = s.provider.base_url; $("pModel").value = s.provider.model; }
+  if (first) { $("pUrl").value = s.provider.base_url; $("pModel").value = s.provider.model; fillPrice(); }
   keyHint(); presets(); applyBrowser(s.browser); applyRun(s.run); dock(s.approvals);
 }
 function applyBrowser(b) {
@@ -84,8 +86,8 @@ function applyRun(r) {
   formOpen ??= !r.can_continue;      // just opened: show the run from last time
   $("browseForm").hidden = !formOpen; $("runCard").hidden = formOpen;
   $("bGo").disabled = op; $("bStop").hidden = !ex; $("bNew").hidden = ex;
-  $("runTitle").textContent = r.paused ? "Paused" : ex ? "Working" : {reached: "Goal reached", blocked: "Needs your help", stopped: "Stopped", error: "Interrupted", interrupted: "Interrupted"}[r.ended] || "Finished";
-  $("bMore").hidden = ex || op || !["blocked", "stopped", "error", "limit", "interrupted"].includes(r.ended);
+  $("runTitle").textContent = r.paused ? "Paused" : ex ? "Working" : {reached: "Goal reached", blocked: "Needs your help", stopped: "Stopped", error: "Interrupted", interrupted: "Interrupted", budget: "Spending limit reached"}[r.ended] || "Finished";
+  $("bMore").hidden = ex || op || !["blocked", "stopped", "error", "limit", "interrupted", "budget"].includes(r.ended);
   $("runGoal").textContent = r.goal || "Exploring the whole app";
   drawMeta(r); drawPlan(r.plan); $("plan").classList.toggle("over", !ex);
   $("sayForm").hidden = !(ex || r.can_continue); $("sayGo").disabled = op;
@@ -94,8 +96,9 @@ function applyRun(r) {
   drawWho();
 }
 const short = n => n < 1000 ? n : n < 1e6 ? (n / 1000).toFixed(n < 1e4 ? 1 : 0) + "k" : (n / 1e6).toFixed(1) + "M";
+const money = n => n && n < .01 ? "$0.01" : "$" + n.toFixed(2);
 const span = s => s < 60 ? s + " s" : s < 3600 ? Math.floor(s / 60) + " min" : s < 86400 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : `${Math.floor(s / 86400)} d ${Math.floor(s % 86400 / 3600)} h`;
-const drawMeta = r => $("runMeta").textContent = [`${r.steps} step${r.steps === 1 ? "" : "s"}`, span(r.seconds || 0), r.tokens && `${short(r.tokens)} tokens`].filter(Boolean).join(", ");
+const drawMeta = r => $("runMeta").textContent = [`${r.steps} step${r.steps === 1 ? "" : "s"}`, span(r.seconds || 0), r.tokens && `${short(r.tokens)} tokens`, r.cost && `about ${money(r.cost)}`].filter(Boolean).join(", ");
 const drawPlan = steps => fill($("plan"), steps.map(s => h("li", {class: s.status, title: s.status}, s.text)));
 $("bMore").onclick = guard(async () => applyStatus(await api("ai/say", {mode: "explore", message: S.run.goal ? "Carry on with the goal." : "Carry on where you stopped."})));
 $("bNew").onclick = () => { formOpen = true; applyRun(S.run); $("bUrl").focus(); };
@@ -447,11 +450,27 @@ const PRESETS = [["DeepSeek", "https://api.deepseek.com", "deepseek-flash"], ["O
   ["Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", ""], ["OpenRouter", "https://openrouter.ai/api/v1", ""], ["Groq", "https://api.groq.com/openai/v1", ""],
   ["Ollama", "http://localhost:11434/v1", ""], ["LM Studio", "http://localhost:1234/v1", ""]];
 const presets = () => fill($("presets"), PRESETS.map(([n, u, m]) => h("button", {type: "button", class: "quiet", "aria-pressed": $("pUrl").value === u,
-  onclick: () => { $("pUrl").value = u; $("pModel").value = m; $("pKey").value = ""; fill($("models")); keyHint(); presets(); note($("pNote"), m ? "" : "Paste your key, then load models."); }}, n)));
+  onclick: () => { $("pUrl").value = u; $("pModel").value = m; $("pKey").value = ""; fillPrice(); fill($("models")); keyHint(); presets(); note($("pNote"), m ? "" : "Paste your key, then load models."); }}, n)));
+// Prices: empty boxes mean "use what Quoll knows", shown as the grey text in them.
+const sameModel = () => S.provider.base_url === $("pUrl").value.trim() && S.provider.model === $("pModel").value.trim();
+const priceBoxes = ["prIn", "prHit", "prOut"];
+function fillPrice() {
+  const own = sameModel() && S.provider.own_price, known = sameModel() && S.provider.list_price;
+  priceBoxes.forEach((b, i) => { $(b).value = own ? own[i] : ""; $(b).placeholder = known ? known[i] : ""; });
+  $("prNote").textContent = !known ? "Only needed to show what the AI costs. Your provider lists it." : known[0] ? "Leave empty to use DeepSeek's list price, which is half of this outside peak hours." : "Leave empty for a model on this computer, which is free.";
+}
+function readPrice() {
+  const v = priceBoxes.map(b => $(b).value.trim());
+  if (v.every(x => !x)) return null;
+  if (v.some(x => !x)) throw new Error("Fill in all three prices, or none.");
+  return v.map(Number);
+}
 const keyHint = () => $("pKey").placeholder = S.provider.api_key_set && S.provider.base_url === $("pUrl").value ? "Saved. Type to replace it" : "Paste your key";
-$("pUrl").oninput = () => { keyHint(); presets(); };
+$("pUrl").oninput = () => { keyHint(); presets(); fillPrice(); };
+$("pModel").oninput = fillPrice;
 async function saveProvider() {
-  applyStatus(await api("provider", {base_url: $("pUrl").value.trim(), model: $("pModel").value.trim(), api_key: $("pKey").value || null}));
+  applyStatus(await api("provider", {base_url: $("pUrl").value.trim(), model: $("pModel").value.trim(), api_key: $("pKey").value || null, price: readPrice()}));
+  fillPrice();
   $("pKey").value = ""; keyHint();
 }
 async function tryProvider(busy, fn) { fill($("pNote"), busy); try { fill($("pNote"), h("span", {class: "good"}, await fn())); } catch (e) { fill($("pNote"), h("span", {class: "bad"}, e.message)); } }
@@ -459,6 +478,7 @@ $("provForm").onsubmit = e => { e.preventDefault(); tryProvider("Testing…", as
 $("pList").onclick = () => tryProvider("Loading…", async () => { await saveProvider(); const m = (await api("provider/models")).models; fill($("models"), m.map(x => h("option", {value: x}))); $("pModel").focus(); return `${m.length} models. Pick one in the Model box.`; });
 document.querySelectorAll("[data-set]").forEach(c => c.onchange = guard(async () => applyStatus(await api("settings", {[c.dataset.set]: c.checked}))));
 $("delay").onchange = guard(async e => applyStatus(await api("settings", {ai_delay: +e.target.value})));
+$("budget").onchange = guard(async e => applyStatus(await api("settings", {budget: +e.target.value || 0})));
 $("scopeForm").onsubmit = guard(async () => { applyStatus(await api("scope", {globs: [...S.scope, $("scopeIn").value]})); $("scopeIn").value = ""; });
 $("ruleForm").onsubmit = guard(async () => { applyStatus(await api("rules", {part: $("ruPart").value, pattern: $("ruPat").value, replacement: $("ruRep").value, host_glob: $("ruHost").value.trim() || "*"})); $("ruPat").value = $("ruRep").value = ""; });
 

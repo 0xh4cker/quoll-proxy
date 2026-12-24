@@ -58,7 +58,9 @@ sessions; delete the `browser` folder inside `~/.quoll-proxy` to clear it.
   it. To let it end either way, write "check whether" instead of "find".
 - **No step limit.** A run lasts until the AI is done or you stop it, for days if need be. When the conversation gets
   too long the AI sums up its work and carries on, and it waits when your provider or connection is down. Every step
-  is a paid request with most providers, so watch the step and token count and set a spending limit there. A run that
+  is a paid request with most providers. The run shows about what it has cost, and **Setup** has the total and an
+  optional limit that pauses the AI each time a run has cost that much. Prices for DeepSeek are built in; for other
+  providers, enter yours. It's an estimate: set a spending limit at your provider too. A run that
   repeats one action 25 times with the same result is stopped.
 - **Change course.** Type a new instruction under the activity log whenever you like. It interrupts what the AI is
   doing, drops any question that was waiting, and the AI replans. After a run has ended it carries on from there.

@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import secrets
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -49,6 +49,7 @@ class Provider(BaseModel):
     api_key: str | None = None
     temperature: float | None = 0.2
     max_tokens: int = 8192
+    price: list[Annotated[float, Field(ge=0, le=10_000)]] | None = Field(None, min_length=3, max_length=3)
 
 class Settings(BaseModel):
     redact: bool | None = None
@@ -56,6 +57,7 @@ class Settings(BaseModel):
     show_browser: bool | None = None
     remember_key: bool | None = None
     keep_session: bool | None = None
+    budget: float | None = Field(None, ge=0, le=1_000_000)
     ai_delay: float | None = None
 
 class Rule(BaseModel):
@@ -203,6 +205,7 @@ def create_app(engine: Engine, ui_host: str, ui_port: int) -> FastAPI:
         p = engine.provider
         p.base_url, p.model = b.base_url.strip(), b.model.strip()
         p.temperature, p.max_tokens = b.temperature, b.max_tokens
+        p.own_price = b.price
         if b.api_key:
             p.api_key = b.api_key.strip()
         engine.save()

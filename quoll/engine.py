@@ -32,6 +32,7 @@ DEFAULTS = {
     "ai_delay": 0.6,         # seconds between AI actions
     "remember_key": False,
     "keep_session": True,    # save traffic and AI runs on disk
+    "budget": 0,             # dollars after which a run pauses; 0 is no limit
 }
 
 
@@ -92,6 +93,13 @@ class Engine:
         self.history.add_listener(self.emit)
         self.interceptor.add_listener(self.emit)
         self._load()
+        self.spent = {"since": time.time(), "tokens": 0, "cost": 0.0, "unpriced": 0}     # by the AI, all time
+        self._spent_changed = False
+        try:
+            saved = json.loads((self.dir / "usage.json").read_text())
+            self.spent = {k: type(v)(saved[k]) for k, v in self.spent.items()}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
         if self.settings["keep_session"]:
             self._open_session()
 
@@ -114,6 +122,7 @@ class Engine:
         await self.proxy.stop()
         await self.browser_proxy.stop()
         await self.save_session()
+        self._save_spent()
         self.store.close()
 
     # --- saved traffic and runs --------------------------------------------
@@ -138,7 +147,7 @@ class Engine:
         number_after(max([state.get("last_id", 0)] + [f.id for f in flows]))
         run, chat = state.get("run"), state.get("chat")
         if run:
-            self.browse = run["browse"]
+            self.browse = {"cost": 0.0, **run["browse"]}
             self.browse["messages"] = _talk(run["talk"])
             if run["active"]:
                 self.browse["ended"] = "interrupted"
@@ -155,9 +164,17 @@ class Engine:
         while True:
             await asyncio.sleep(1)
             try:
+                self._save_spent()
                 await self.save_session()
             except Exception:
                 traceback.print_exc()
+
+    def _save_spent(self):
+        if self._spent_changed:
+            tmp = self.dir / "usage.tmp"
+            tmp.write_text(json.dumps(self.spent))
+            os.replace(tmp, self.dir / "usage.json")
+            self._spent_changed = False
 
     async def save_session(self):
         async with self._saving:
@@ -218,6 +235,7 @@ class Engine:
             if k in data.get("provider", {}):
                 setattr(self.provider, k, data["provider"][k])
         self.provider.keys.update(data.get("keys", {}))
+        self.provider.prices.update(data.get("prices", {}))
         self.interceptor.scope = data.get("scope", [])
 
     def save(self):
@@ -225,6 +243,7 @@ class Engine:
         data = {"settings": self.settings, "scope": self.interceptor.scope,
                 "provider": {"base_url": p.base_url, "model": p.model,
                              "temperature": p.temperature, "max_tokens": p.max_tokens},
+                "prices": p.prices,
                 "keys": p.keys if self.settings["remember_key"] else {}}
         tmp = self._file.with_suffix(".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -244,7 +263,7 @@ class Engine:
             "scope": self.interceptor.scope, "provider": self.provider.to_public_dict(),
             "rules": [r.to_dict() for r in self.interceptor.match_replace],
             "settings": self.settings, "save_problem": self.save_problem, "browser": self.browser.state(),
-            "run": self.run_state(),
+            "run": self.run_state(), "spent": self.spent,
             "approvals": self.approvals.pending(),
         }
 
@@ -287,6 +306,9 @@ class Engine:
             raise GuardError("The AI is already working. Stop it first.")
         if not self.interceptor.scope:
             raise GuardError("Add your target to the scope first.")
+        if self.settings["budget"] and self.provider.price() is None:
+            raise GuardError("You set a spending limit, but Quoll doesn't know what this model costs. "
+                             "Enter its price in Setup, or clear the limit.")
         kind = mode
         if mode == "operate":
             messages = self.chat
@@ -296,13 +318,13 @@ class Engine:
             goal = goal.strip()[:2000]
             kind, messages = ("goal" if goal else "explore"), Talk()
             self.browse = {"kind": kind, "goal": goal, "messages": messages, "max_steps": max_steps,
-                           "steps": 0, "tokens": 0, "seconds": 0.0, "ended": ""}
+                           "steps": 0, "tokens": 0, "cost": 0.0, "seconds": 0.0, "ended": ""}
             self.plan = []
             self.logs["explore"].clear()
             await self._log(mode, {"type": "start", "goal": goal})
         self.agent = Agent(self.dispatcher, self.provider, kind, messages, max_steps)
         self._since = time.monotonic()
-        self._tokens = 0
+        self._counted = (0, 0.0, 0)
         self.run_mode = mode
         if mode in self._reopened:
             self._reopened.discard(mode)
@@ -317,7 +339,7 @@ class Engine:
         b = self.browse or {}
         return {"active": self.running, "mode": self.run_mode, "paused": self.paused,
                 "your_turn": self.user_may_drive(),
-                "goal": b.get("goal", ""), "plan": self.plan, "ended": b.get("ended", ""), "steps": b.get("steps", 0), "tokens": b.get("tokens", 0),
+                "goal": b.get("goal", ""), "plan": self.plan, "ended": b.get("ended", ""), "steps": b.get("steps", 0), "tokens": b.get("tokens", 0), "cost": b.get("cost", 0),
                 "seconds": round(b.get("seconds", 0)), "can_continue": bool(b)}
 
     # --- the user stepping in ----------------------------------------------
@@ -385,21 +407,31 @@ class Engine:
             await self._log(self.run_mode, {"type": "note", "text": "You handed the browser back."})
             await self.emit("status", self.status())
 
-    def _count(self, tokens: int):
+    def _count(self, agent: Agent, mode: str):
         """Add what this run used since the last look to the totals."""
-        now = time.monotonic()
-        self.browse["tokens"] += tokens - self._tokens
-        self.browse["seconds"] += now - self._since
-        self._tokens, self._since = tokens, now
+        c, now = agent.client, time.monotonic()
+        seen = (c.tokens, c.cost, c.unpriced)
+        tokens, cost, unpriced = (a - b for a, b in zip(seen, self._counted))
+        if mode == "explore":
+            self.browse["tokens"] += tokens
+            self.browse["cost"] += cost
+            self.browse["seconds"] += now - self._since
+        if tokens or cost or unpriced:
+            self.spent["tokens"] += tokens
+            self.spent["cost"] += cost
+            self.spent["unpriced"] += unpriced
+            self._spent_changed = True
+        self._counted, self._since = seen, now
 
     async def _log(self, mode: str, event: dict):
         event["mode"] = mode
         if mode == "explore" and self.browse and event["type"] in ("final", "error", "stopped"):
             self.browse["ended"] = event.get("outcome") or event["type"]
-        if event["type"] == "step" and mode == "explore" and self.browse:
-            self.browse["steps"] += 1
-            self._count(event["tokens"])
-            event.update({k: self.browse[k] for k in ("steps", "tokens")}, seconds=round(self.browse["seconds"]))
+        if event["type"] == "step":
+            self._count(self.agent, mode)
+            if mode == "explore" and self.browse:
+                self.browse["steps"] += 1
+                event.update({k: self.browse[k] for k in ("steps", "tokens", "cost")}, seconds=round(self.browse["seconds"]))
         if event["type"] == "call" and "ref" in event["args"]:
             event["label"] = self.browser.labels.get(event["args"]["ref"], "")
         if event["type"] != "step":
@@ -421,8 +453,7 @@ class Engine:
             await self._log(mode, {"type": "error", "text": f"{type(exc).__name__}: {exc}"})
         finally:
             self.browser.ai_driving = False
-            if mode == "explore":
-                self._count(agent.client.tokens)
+            self._count(agent, mode)
             self.task = None
             self._run_changed = True
             await self.emit("status", self.status())

@@ -8,9 +8,21 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 import httpx
+
+
+# Dollars per million tokens: new input, cached input, output. From DeepSeek's price list of
+# December 2026. These are the peak prices; outside peak hours it charges half.
+DEEPSEEK = {"deepseek-flash": (0.30, 0.006, 1.20), "deepseek-v4-pro": (1.32, 0.044, 3.96)}
+
+
+def _deepseek_peak(now: float) -> bool:
+    t = time.gmtime(now)
+    return t.tm_wday < 5 and (1 <= t.tm_hour < 4 or 6 <= t.tm_hour < 10)      # its holidays aren't known here
 
 
 @dataclass
@@ -21,6 +33,8 @@ class ProviderConfig:
     max_tokens: int = 8192
     # One key per address, so a key is never sent to a different service.
     keys: dict[str, str] = field(default_factory=dict)
+    # Prices the user typed in, by address and model.
+    prices: dict[str, list[float]] = field(default_factory=dict)
 
     @property
     def api_key(self) -> str:
@@ -30,9 +44,38 @@ class ProviderConfig:
     def api_key(self, value: str):
         self.keys[self.base_url.rstrip("/")] = value
 
+    @property
+    def own_price(self) -> list[float] | None:
+        return self.prices.get(f"{self.base_url.rstrip('/')} {self.model}")
+
+    @own_price.setter
+    def own_price(self, value: list[float] | None):
+        name = f"{self.base_url.rstrip('/')} {self.model}"
+        if value:
+            self.prices[name] = value
+        else:
+            self.prices.pop(name, None)
+
+    @property
+    def list_price(self) -> tuple | None:
+        """What Quoll knows by itself. None: no idea."""
+        host = urlsplit(self.base_url).hostname or ""
+        if host in ("localhost", "127.0.0.1", "::1"):
+            return 0.0, 0.0, 0.0      # a model on this computer
+        return DEEPSEEK.get(self.model) if host == "api.deepseek.com" else None
+
+    def price(self, now: float | None = None) -> tuple | None:
+        if self.own_price:
+            return tuple(self.own_price)
+        known = self.list_price
+        if known and not _deepseek_peak(time.time() if now is None else now):
+            return tuple(p / 2 for p in known)
+        return known
+
     def to_public_dict(self) -> dict:
         return {"base_url": self.base_url, "model": self.model, "temperature": self.temperature,
-                "max_tokens": self.max_tokens, "api_key_set": bool(self.api_key)}
+                "max_tokens": self.max_tokens, "api_key_set": bool(self.api_key),
+                "own_price": self.own_price, "list_price": self.list_price}
 
 
 class ProviderError(Exception):
@@ -51,6 +94,8 @@ class LLMClient:
         self.config = config
         self._drop: set[str] = set()   # parameters this model has rejected
         self.tokens = 0                # as counted by the provider
+        self.cost = 0.0                # dollars, worked out from the price list
+        self.unpriced = 0              # tokens (or answers) whose cost isn't known
 
     def _headers(self) -> dict:
         h = {"Content-Type": "application/json"}
@@ -107,9 +152,25 @@ class LLMClient:
             msg = data["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as exc:
             raise ProviderError(f"Unexpected answer from the provider: {json.dumps(data)[:300]}", temporary=True) from exc
-        used = data.get("usage") or {}
-        self.tokens += int(used.get("total_tokens") or 0)
+        self._count(data.get("usage") or {})
         return {k: v for k, v in msg.items() if v is not None or k == "content"}
+
+    def _count(self, used: dict):
+        sent, answer = int(used.get("prompt_tokens") or 0), int(used.get("completion_tokens") or 0)
+        total = int(used.get("total_tokens") or sent + answer)
+        self.tokens += total
+        price = self.config.price()
+        if price and not any(price):
+            return
+        if price is None or not sent:
+            self.unpriced += total or 1
+            return
+        cached = used.get("prompt_cache_hit_tokens")      # DeepSeek's name for it, then OpenAI's
+        if cached is None:
+            cached = (used.get("prompt_tokens_details") or {}).get("cached_tokens")
+        cached = min(int(cached or 0), sent)
+        answer = max(answer, total - sent)      # some leave their thinking out of the answer
+        self.cost += ((sent - cached) * price[0] + cached * price[1] + answer * price[2]) / 1e6
 
     async def ping(self) -> str:
         msg = await self.chat([{"role": "user", "content": "Reply with the single word: ok"}])

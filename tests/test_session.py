@@ -153,6 +153,12 @@ async def window(e):
         await pg.goto(f"http://127.0.0.1:{port}/"); await pg.wait_for_selector("#runTitle:text-is('Interrupted')"); await asyncio.sleep(.3); await shot("session-1-reopened")
         check("the window opens on the interrupted run, with its traffic", await pg.is_visible("#bMore") and await pg.inner_text("#nFlows") == "2" and "FIRST-STEP" in await pg.inner_text("#plan"))
         await pg.click("#bMore"); await pg.wait_for_selector("#runTitle:text-is('Goal reached')"); ok = True
+        e.provider.own_price = None; e.browse["cost"] = 0.42; e.spent.update(cost=1.73, tokens=17_100_000)
+        await pg.click("[data-view=setup]"); await pg.fill("#prIn", "1"); await pg.fill("#prHit", ".1"); await pg.click("#provForm .main"); await pg.wait_for_selector("#pNote .bad"); half = await pg.inner_text("#pNote")
+        await pg.fill("#prOut", "2"); await pg.click("#provForm .main"); await pg.wait_for_selector("#pNote .good"); await pg.fill("#budget", "5"); await pg.press("#budget", "Tab"); await until(lambda: e.settings["budget"] == 5)
+        await pg.evaluate("document.querySelector('#v-setup')?.scrollTo(0, 0)"); await shot("session-3-cost")
+        check("Setup shows the total and takes prices and a limit", "all three" in half and e.provider.own_price == [1, .1, 2] and "$1.73" in await pg.inner_text("#spent") and e.settings["budget"] == 5, (half, e.provider.own_price, await pg.inner_text("#spent"), e.settings["budget"]))
+        check("the run shows its cost", "about $0.42" in await pg.text_content("#runMeta"), await pg.text_content("#runMeta")); e.settings["budget"] = 0; e.provider.own_price = None
         await pg.click("[data-view=setup]"); await pg.locator("[data-set=keep_session]").scroll_into_view_if_needed(); await shot("session-2-setup")
         check("Setup has the switch, and it is on", await pg.is_checked("[data-set=keep_session]") and not await pg.is_visible("#saveProblem") and not errors, errors)
         await b.close()
