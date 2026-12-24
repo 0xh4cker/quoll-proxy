@@ -57,6 +57,7 @@ class Settings(BaseModel):
     show_browser: bool | None = None
     remember_key: bool | None = None
     keep_session: bool | None = None
+    think_less: bool | None = None
     budget: float | None = Field(None, ge=0, le=1_000_000)
     ai_delay: float | None = None
 

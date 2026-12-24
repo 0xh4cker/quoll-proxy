@@ -139,7 +139,19 @@ def redact_header(name: str, value: str) -> str:
     return redact_text(value)
 
 
-def flow_for_ai(flow, redact: bool = True, body_limit: int = 12_000) -> dict:
+def _excerpts(text: str, find: str) -> str:
+    """The places in a long body where some text appears."""
+    low, want, at, end, out, count = text.lower(), find.lower(), 0, -1, [], 0
+    while (at := low.find(want, at)) >= 0:
+        count += 1
+        if len(out) < 12 and at >= end:
+            end = at + len(want) + 250
+            out.append(f"[at {at}] …{text[max(0, at - 150):end]}…")
+        at += len(want)
+    return f"({count} matches for “{find}” in {len(text)} characters)\n" + "\n".join(out)
+
+
+def flow_for_ai(flow, redact: bool = True, body_limit: int = 6_000, start: int = 0, find: str = "") -> dict:
     """A flow as the model sees it: masked, and cut to a sensible size."""
     fix = redact_text if redact else (lambda t: t)
 
@@ -150,8 +162,11 @@ def flow_for_ai(flow, redact: bool = True, body_limit: int = 12_000) -> dict:
             text = f"(binary, {body['size']} bytes)"
         else:
             text = fix(body["text"])
-            if len(text) > body_limit:
-                text = text[:body_limit] + f"\n(cut, {body['size']} bytes in total)"
+            if find:
+                text = _excerpts(text, find)
+            elif len(text) > body_limit:
+                full, text = len(text), text[start:start + body_limit]
+                text += f"\n(characters {start} to {start + len(text)} of {full}. get_flow can read on with start, or search with find)"
         d["body"] = text
         d["headers"] = [[k, redact_header(k, v) if redact else v] for k, v in d["headers"]]
         for k in ("path", "url"):

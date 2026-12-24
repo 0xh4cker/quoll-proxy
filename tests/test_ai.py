@@ -3,7 +3,7 @@
 The demo app is in scope as 127.0.0.1. The same server reached as `localhost`
 plays the off-scope host.   python tests/test_ai.py [folder for screenshots]
 """
-import asyncio, gzip, json, os, sys, tempfile, threading, urllib.request
+import asyncio, gzip, json, os, sys, tempfile, threading, urllib.request, re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -54,7 +54,7 @@ class Model(BaseHTTPRequestHandler):
             code, out = 400, {"error": "reasoning_content must be passed back"}; bad.append(1)
         else:
             step = SCRIPT.pop(0) if SCRIPT else "Done."
-            if callable(step): step = step(json.loads(msgs[-1]["content"]))
+            if callable(step): step = step(msgs[-1]["content"])
             msg = {"role": "assistant", "content": step if isinstance(step, str) else None, "reasoning_content": "thinking"}
             if not isinstance(step, str): msg["tool_calls"] = [{"id": f"c{len(seen)}", "type": "function", "function": {"name": step[0], "arguments": json.dumps(step[1])}}]
             out = {"choices": [{"message": msg}]}
@@ -62,8 +62,9 @@ class Model(BaseHTTPRequestHandler):
 
 def serve(cls):
     s = ThreadingHTTPServer(("0.0.0.0", 0), cls); threading.Thread(target=s.serve_forever, daemon=True).start(); return s.server_address[1]
-def ref(label): return lambda page: ("click", {"ref": next(e["ref"] for e in page["elements"] if e["label"] == label)})
-def field(label, text): return lambda page: ("type_text", {"ref": next(e["ref"] for e in page["elements"] if e["label"] == label), "text": text})
+def number(page, label): return int(re.search(rf'^\[(\d+)\] [^"]*"{re.escape(label)}"', page, re.M)[1])
+def ref(label): return lambda page: ("click", {"ref": number(page, label)})
+def field(label, text): return lambda page: ("type_text", {"ref": number(page, label), "text": text})
 
 async def main():
     app, llm = serve(App), serve(Model)

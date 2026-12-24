@@ -60,7 +60,8 @@ sessions; delete the `browser` folder inside `~/.quoll-proxy` to clear it.
   too long the AI sums up its work and carries on, and it waits when your provider or connection is down. Every step
   is a paid request with most providers. The run shows about what it has cost, and **Setup** has the total and an
   optional limit that pauses the AI each time a run has cost that much. Prices for DeepSeek are built in; for other
-  providers, enter yours. It's an estimate: set a spending limit at your provider too. A run that
+  providers, enter yours. It's an estimate: set a spending limit at your provider too. *Think less* in
+  Setup makes each step cheaper, but the AI may miss more. DeepSeek also charges half outside its peak hours. A run that
   repeats one action 25 times with the same result is stopped.
 - **Change course.** Type a new instruction under the activity log whenever you like. It interrupts what the AI is
   doing, drops any question that was waiting, and the AI replans. After a run has ended it carries on from there.

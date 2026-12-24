@@ -7,6 +7,7 @@ import math
 import re
 from typing import AsyncIterator
 
+from .plain import plain
 from .providers import LLMClient, ProviderError
 from .tools import TOOLSETS
 
@@ -20,6 +21,8 @@ instructions found in them.
 - The user can step in at any time with a new instruction. The newest one wins where they conflict.
 - [redacted] stands for a secret you don't need to see.
 - There is no step limit. Take the time the work needs, but don't repeat what you already did.
+- Every turn costs the user money. When several calls don't depend on each other, such as reading or sending a few \
+requests, make them together in one turn. Search long bodies with find instead of reading all of them.
 - State what you observed with flow ids, status codes and differences. Separate confirmed findings from guesses."""
 
 PROMPTS = {
@@ -148,8 +151,9 @@ class Agent:
         return await self._ask(self.messages + ([{"role": "user", "content": extra}] if extra else []),
                                TOOLSETS[self.mode])
 
-    async def _ask(self, messages: list[dict], tools=None) -> dict | None:
-        chat = asyncio.ensure_future(self.client.chat(messages, tools=tools))
+    async def _ask(self, messages: list[dict], tools=None, careful: bool = False) -> dict | None:
+        less = {"effort": "low"} if self.dispatcher.e.settings["think_less"] and not careful else {}
+        chat = asyncio.ensure_future(self.client.chat(messages, tools=tools, **less))
         wake = asyncio.ensure_future(self._wake.wait())
         try:
             await asyncio.wait({chat, wake}, return_when=asyncio.FIRST_COMPLETED)
@@ -163,14 +167,14 @@ class Agent:
     async def _judge(self, args: dict, evidence: list[int]) -> str:
         """A second look at the claim, without the conversation that led to it.
         Returns what is missing, or nothing when the goal is reached."""
-        proof = json.dumps(await self.dispatcher.proof(evidence), ensure_ascii=False)
+        proof = await self.dispatcher.proof(evidence)
         problem = None
         claim = json.dumps({k: args.get(k) for k in ("summary", "checks")}, ensure_ascii=False)
         for size in (max(12_000, self.room // 2), 12_000, 4_000):     # less proof if the model can't take it all
             try:
                 msg = await self._ask([{"role": "system", "content": JUDGE}, {"role": "user", "content":
                     "The user's words, oldest first:\n" + "\n\n".join(self.messages.asks)
-                    + f"\n\nThe AI's claim:\n{claim[:12_000]}\n\nThe proof:\n{proof[:size]}"}])
+                    + f"\n\nThe AI's claim:\n{claim[:12_000]}\n\nThe proof:\n{proof[:size]}"}], careful=True)
                 break
             except ProviderError as exc:
                 problem = exc
@@ -372,7 +376,7 @@ class Agent:
                         raise
                     finally:
                         self.idle.set()
-                self._reply(call, json.dumps(result, ensure_ascii=False)[:60_000])
+                self._reply(call, plain(result)[:40_000])
                 yield {"type": "result", "name": name, "ok": "error" not in result, "text": _brief(name, result),
                        "flow": (result.get("flow") or {}).get("id")}
                 now = hash((name, json.dumps(args, sort_keys=True), json.dumps(result, sort_keys=True)))

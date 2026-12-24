@@ -2,7 +2,7 @@
 Goals, new instructions while the AI works, and using the live page by hand.
 Runs against a small local app and a scripted model.   python tests/test_control.py [folder for screenshots]
 """
-import asyncio, json, os, socket, sys, tempfile, threading, time
+import asyncio, json, os, socket, sys, tempfile, threading, time, re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -70,7 +70,7 @@ class Model(BaseHTTPRequestHandler):
 def serve(cls):
     s = ThreadingHTTPServer(("0.0.0.0", 0), cls); s.daemon_threads = True
     threading.Thread(target=s.serve_forever, daemon=True).start(); return s.server_address[1]
-def ref(label, tool="click", **kw): return lambda page: (tool, {"ref": next(x["ref"] for x in json.loads(page)["elements"] if x["label"] == label), **kw})
+def ref(label, tool="click", **kw): return lambda page: (tool, {"ref": int(re.search(rf'^\[(\d+)\] [^"]*"{re.escape(label)}"', page, re.M)[1]), **kw})
 async def until(cond, timeout=10):
     end = time.monotonic() + timeout
     while not cond():

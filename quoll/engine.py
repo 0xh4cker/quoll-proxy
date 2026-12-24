@@ -32,6 +32,7 @@ DEFAULTS = {
     "ai_delay": 0.6,         # seconds between AI actions
     "remember_key": False,
     "keep_session": True,    # save traffic and AI runs on disk
+    "think_less": False,     # ask the model for less reasoning per step
     "budget": 0,             # dollars after which a run pauses; 0 is no limit
 }
 

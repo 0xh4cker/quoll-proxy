@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from ..guard import GuardError, MASK, apply_overrides, clean_glob, flow_for_ai, is_destructive, redact_text
 from ..interceptor import MatchReplaceRule
 from ..models import Request
+from . import plain
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
@@ -50,7 +51,9 @@ READ_TOOLS = [
     _tool("list_flows", "List captured in-scope requests, newest first.", {
         "limit": INT, "host": STR, "method": STR, "status": INT,
         "contains": {"type": "string", "description": "text in the address or bodies"}}),
-    _tool("get_flow", "Full request and response of one flow.", {"id": INT}, ["id"]),
+    _tool("get_flow", "Request and response of one flow. Long bodies are cut: search them with find, "
+          "or read on with start.", {"id": INT, "find": {"type": "string", "description": "show only the places with this text"},
+                                     "start": {"type": "integer", "description": "character to start the bodies at"}}, ["id"]),
     _tool("annotate_flow", "Save a note or tags on a flow, e.g. a finding with its evidence.",
           {"id": INT, "note": STR, "tags": {"type": "array", "items": STR}}, ["id"]),
 ]
@@ -160,18 +163,19 @@ class Dispatcher:
     async def _t_report_blocker(self, a):
         return {"blocker": f"{str(a['blocker'])[:3000]}\n\n**What it needs from you:** {str(a['needed'])[:1000]}"}
 
-    async def proof(self, ids: list[int]) -> dict:
+    async def proof(self, ids: list[int]) -> str:
         """What the goal check gets to see. The same limits apply as for the AI itself."""
-        out = {"flows": [self._view(self._flow({"id": i}), body_limit=6000) for i in ids]}
+        out = [plain.flow(self._view(self._flow({"id": i}))) for i in ids]
         page = self.e.browser.page
         if page and self.e.interceptor.ai_allowed(urlsplit(page.url).hostname or ""):
             try:
-                out["open_page"] = {"url": redact_text(page.url), "text": redact_text(await page.inner_text("body", timeout=4000))[:5000]}
+                out.append(f"OPEN PAGE {redact_text(page.url)}\n" + redact_text(await page.inner_text("body", timeout=4000))[:5000])
             except Exception:
                 pass      # it is loading or gone
         rows = self.e.history.list(limit=200, allow=self.e.interceptor.ai_allowed)
-        out["all_requests_newest_first"] = [f"#{r['id']} {r['method']} {redact_text(r['url'])[:160]} {r['status'] or r['state']}" for r in rows]
-        return out
+        out.append("ALL REQUESTS, NEWEST FIRST\n" + "\n".join(
+            f"#{r['id']} {r['method']} {redact_text(r['url'])[:160]} {r['status'] or r['state']}" for r in rows))
+        return "\n\n".join(out)
 
     # --- browser -----------------------------------------------------------
     async def _browser(self):
@@ -228,7 +232,7 @@ class Dispatcher:
         return {"flows": out}
 
     async def _t_get_flow(self, a):
-        return {"flow": self._view(self._flow(a))}
+        return {"flow": self._view(self._flow(a), start=max(0, int(a.get("start") or 0)), find=str(a.get("find") or "")[:200])}
 
     async def _t_annotate_flow(self, a):
         flow = self._flow(a)

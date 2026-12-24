@@ -128,22 +128,24 @@ class LLMClient:
         data = await self._call("GET", "/models")
         return sorted(str(m["id"]) for m in data.get("data", []) if "id" in m)
 
-    async def chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
+    async def chat(self, messages: list[dict], tools: list[dict] | None = None, effort: str = "") -> dict:
         """One round trip. Returns the assistant message exactly as sent, because
         some services (DeepSeek) require their reasoning field back next time."""
-        for _ in range(3):
+        for _ in range(4):
             payload: dict = {"model": self.config.model, "messages": messages}
             limit = "max_completion_tokens" if "max_tokens" in self._drop else "max_tokens"
             payload[limit] = self.config.max_tokens
             if self.config.temperature is not None and "temperature" not in self._drop:
                 payload["temperature"] = self.config.temperature
+            if effort and "reasoning_effort" not in self._drop:
+                payload["reasoning_effort"] = effort
             if tools:
                 payload["tools"] = tools
             try:
                 data = await self._call("POST", "/chat/completions", payload)
                 break
             except ProviderError as exc:
-                rejected = next((p for p in ("max_tokens", "temperature")
+                rejected = next((p for p in ("max_tokens", "temperature", "reasoning_effort")
                                  if "400" in str(exc) and p in str(exc) and p not in self._drop), None)
                 if not rejected:
                     raise

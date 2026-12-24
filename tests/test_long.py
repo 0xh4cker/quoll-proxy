@@ -104,7 +104,8 @@ async def main():
     check("every conversation stayed valid for the provider", not bad, bad[:3])
 
     # --- what it costs
-    from quoll.ai.providers import LLMClient, ProviderConfig
+    from quoll.ai.plain import plain
+    from quoll.ai.providers import LLMClient, ProviderConfig, ProviderError
     ds = ProviderConfig(); at = lambda day, hour: calendar.timegm((2026, 12, day, hour, 0, 0)); peak, night, weekend = at(24, 8), at(24, 12), at(27, 8)      # a Thursday and a Sunday
     check("DeepSeek's peak and off-peak prices are known", ds.price(peak) == (.30, .006, 1.20) and ds.price(night) == ds.price(weekend) == (.15, .003, .60), (ds.price(peak), ds.price(night), ds.price(weekend)))
     c = LLMClient(ds); ds.own_price = [.30, .006, 1.20]
@@ -113,6 +114,27 @@ async def main():
     o = LLMClient(ProviderConfig("https://api.openai.com/v1", "x")); used = {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100, "prompt_tokens_details": {"cached_tokens": 400}}
     o._count(used); unknown = (o.cost, o.unpriced); o.config.own_price = [1, .5, 2]; o._count(used)
     check("other providers need a price, and then count too", unknown == (0, 1100) and abs(o.cost - (600 + 200 + 200) / 1e6) < 1e-12, (unknown, o.cost))
+
+    # --- what the model gets to read
+    long = flow("long", 0); long.request.headers = [("User-Agent", "Mozilla"), ("Sec-Fetch-Mode", "cors"), ("Cookie", "sid=TOPSECRET"), ("X-Role", "admin")]
+    long.response.headers = [("Date", "now"), ("Content-Security-Policy", "default-src 'self'")]; long.response.body = ("a" * 9000 + 'NEEDLE "password": "hunter2hunter2" ' + "b" * 9000).encode(); e.history.record(long)
+    async def text(name, **a): return plain(await e.dispatcher.call("goal", name, a))
+    t = await text("get_flow", id=long.id)
+    check("a request reads as short plain text", "GET http://127.0.0.1/long" in t and "X-Role: admin" in t and "Content-Security-Policy" in t and "Mozilla" not in t and "Sec-Fetch" not in t and "(2 routine headers left out)" in t and len(t) < 6700, (len(t), t[:500]))
+    found = await text("get_flow", id=long.id, find="needle"); rest = await text("get_flow", id=long.id, start=6000)
+    check("long bodies can be searched and read on", "1 matches" in found and "NEEDLE" in found and len(found) < 1200 and "characters 6000 to 12000 of" in rest and "NEEDLE" in rest, (found[-500:], rest[-120:]))
+    check("secrets stay masked in all of them", not any(x in t + found + rest for x in ("TOPSECRET", "hunter2")) and "sid=[redacted]" in t, found)
+    check("the request list is one short line each", f"#{long.id} GET http://127.0.0.1/long 200" in await text("list_flows", limit=1), await text("list_flows", limit=1))
+    asked, reject = [], []
+    async def takes(self, method, path, payload=None):
+        asked.append(payload)
+        if "reasoning_effort" in payload and reject: raise ProviderError("Provider said 400: unknown field reasoning_effort")
+        return {"choices": [{"message": {"content": "YES" if payload["messages"][0]["content"].startswith("You check") else None, "tool_calls": [{"id": "c", "function": {"name": FINISH[0], "arguments": json.dumps(FINISH[1])}}]}}], "usage": {"total_tokens": 1}}
+    real_call, LLMClient._call = LLMClient._call, takes
+    await run("Default", None); usual = [x.get("reasoning_effort") for x in asked]; asked.clear(); e.settings["think_less"] = True
+    await run("Less", None); less = [x.get("reasoning_effort") for x in asked]; asked.clear(); reject.append(1)
+    await run("Refused", None); refused = [x.get("reasoning_effort") for x in asked]; LLMClient._call = real_call; e.settings["think_less"] = False
+    check("thinking less is optional, spares the goal check, and is dropped if a model refuses it", (usual, less, refused) == ([None, None], ["low", None], ["low", None, None]) and log()[-1].get("outcome") == "reached", (usual, less, refused, log()[-1]))
 
     sent = []
     async def reads(self, messages, tools=None):      # a provider that remembers the previous request

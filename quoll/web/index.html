@@ -135,6 +135,7 @@
           </form>
           <h2>What the AI has cost</h2>
           <p id="spent"></p>
+          <label class="opt"><input type="checkbox" data-set="think_less"><span>Think less before each step<small>Cheaper and faster, but the AI may miss more. The check that a goal is reached still thinks fully. Some models ignore this.</small></span></label>
           <label class="inline">Pause each time a run has cost $ <input type="number" id="budget" min="0" step="any" placeholder="No limit"></label>
           <h2>Use your own browser or phone</h2>
           <p>Quoll's built-in browser needs no setup. For any other, set its HTTP and HTTPS proxy to <b class="mono" id="addrText"></b>, then install and trust Quoll's certificate. Remove it when you finish testing.</p>
