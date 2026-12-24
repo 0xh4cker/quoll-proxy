@@ -184,7 +184,7 @@ class Engine:
             goal = goal.strip()[:2000]
             kind, messages = ("goal" if goal else "explore"), Talk()
             self.browse = {"kind": kind, "goal": goal, "messages": messages, "max_steps": max_steps,
-                           "steps": 0, "tokens": 0, "seconds": 0.0}
+                           "steps": 0, "tokens": 0, "seconds": 0.0, "ended": ""}
             self.plan = []
             self.logs["explore"].clear()
             await self._log(mode, {"type": "start", "goal": goal})
@@ -199,7 +199,7 @@ class Engine:
         b = self.browse or {}
         return {"active": self.running, "mode": self.run_mode, "paused": self.paused,
                 "your_turn": self.user_may_drive(),
-                "goal": b.get("goal", ""), "plan": self.plan, "steps": b.get("steps", 0), "tokens": b.get("tokens", 0),
+                "goal": b.get("goal", ""), "plan": self.plan, "ended": b.get("ended", ""), "steps": b.get("steps", 0), "tokens": b.get("tokens", 0),
                 "seconds": round(b.get("seconds", 0)), "can_continue": bool(b)}
 
     # --- the user stepping in ----------------------------------------------
@@ -276,6 +276,8 @@ class Engine:
 
     async def _log(self, mode: str, event: dict):
         event["mode"] = mode
+        if mode == "explore" and self.browse and event["type"] in ("final", "error", "stopped"):
+            self.browse["ended"] = event.get("outcome") or event["type"]
         if event["type"] == "step" and mode == "explore" and self.browse:
             self.browse["steps"] += 1
             self._count(event["tokens"])

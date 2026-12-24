@@ -106,7 +106,7 @@ button,.btn{cursor:pointer;border-radius:8px;border:1px solid transparent;paddin
 .final code{background:var(--bark);border-radius:4px;padding:1px 5px}
 .final pre{background:var(--bark);border-radius:8px;padding:10px;overflow:auto}
 .err{color:var(--ember)}
-.outcome{margin-top:6px}.outcome.reached{color:var(--fern)}.outcome.partly,.outcome.limit{color:var(--straw)}.outcome.blocked{color:var(--ember)}
+.outcome{margin-top:6px}.outcome.reached{color:var(--fern)}.outcome.blocked,.outcome.limit{color:var(--straw)}
 .small{padding:2px 9px;font-size:13px}
 .runcard h2{margin:0}
 #runMeta{margin:4px 0 0;font-variant-numeric:tabular-nums}

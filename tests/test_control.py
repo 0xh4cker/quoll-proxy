@@ -11,7 +11,7 @@ from quoll.guard import GuardError
 from quoll.server import create_app
 
 SHOTS = sys.argv[1] if len(sys.argv) > 1 else None
-results, hits, seen, SCRIPT, bad = [], [], [], [], []
+results, hits, seen, SCRIPT, bad, judged, VERDICTS = [], [], [], [], [], [], []
 def check(name, ok, detail=""):
     results.append(bool(ok)); print("PASS" if ok else "FAIL", name, "" if ok else detail, flush=True)
 
@@ -43,6 +43,10 @@ class Model(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_POST(self):
         msgs = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"]
+        if msgs[0]["content"].startswith("You check whether"):       # the goal check, a conversation of its own
+            judged.append(msgs[1]["content"]); step = VERDICTS.pop(0) if VERDICTS else "YES"
+            b = json.dumps({"choices": [{"message": {"role": "assistant", "content": step}}]}).encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b); return
         seen.append(msgs)
         waiting = []      # every tool call must be answered, in order, before anything else
         for a, m in zip([{}] + msgs, msgs):
@@ -92,41 +96,52 @@ async def main():
     async def done(): return await until(lambda: not e.running, 20)
 
     # --- goals
-    flow_id = lambda _: ("finish_goal", {"outcome": "reached", "summary": "The list is at `/api/orders`.", "evidence": [next(f["id"] for f in e.history.list(limit=99) if "/api/orders" in f["url"])]})
+    flow_id = lambda _: ("finish_goal", {"checks": [{"requirement": "r", "proof": "p"}], "summary": "The list is at `/api/orders`.", "evidence": [next(f["id"] for f in e.history.list(limit=99) if "/api/orders" in f["url"])]})
     await begin("Find the orders API", ("update_plan", {"steps": [{"text": "Open orders", "status": "doing"}, {"text": "Read the traffic", "status": "todo"}]}),
-                ("open_page", {"url": base + "/orders"}), ("finish_goal", {"outcome": "reached", "summary": "x", "evidence": [99999]}), "I think I am done", flow_id)
+                ("open_page", {"url": base + "/orders"}), ("finish_goal", {"checks": [{"requirement": "r", "proof": "p"}], "summary": "x", "evidence": [99999]}), "I think I am done", flow_id)
     await done(); last = log()[-1]
-    check("a goal run ends with an outcome and evidence", last["type"] == "final" and last["outcome"] == "reached" and last["evidence"], last)
+    check("a goal run ends with an outcome and evidence", last["type"] == "final" and last.get("outcome") == "reached" and last["evidence"], last)
     check("made-up evidence is refused", any(x["type"] == "result" and x["name"] == "finish_goal" and not x["ok"] for x in log()))
-    check("stopping without an outcome gets a reminder", "call finish_goal" in said())
+    check("the AI can't end a goal by just stopping", "The goal isn't reached yet, so the run goes on" in said())
+    check("the goal check sees the goal, the claim, the proof and the page", all(x in judged[-1] for x in ("Find the orders API", "The list is at", "1042", "Add order")), judged[-1][:1500])
     check("the plan is shown", e.status()["run"]["plan"][0] == {"text": "Open orders", "status": "doing"})
     check("the goal is in the first message", "Find the orders API" in seen[0][1]["content"])
-    SCRIPT[:] = [("finish_goal", {"outcome": "partly", "summary": "Second answer"})]; n = len(seen)
+    SCRIPT[:] = [("finish_goal", {"checks": [{"requirement": "r", "proof": "p"}], "summary": "Second answer"})]; n = len(seen)
     await e.say("explore", "Now look at the home page"); await done()
     check("an instruction after the end carries on the same conversation", "Second answer" in log()[-1]["text"] and "Now look at the home page" in said() and "Find the orders API" in said() and len(seen) == n + 1)
+    VERDICTS[:] = ["**No.** Only the first page was checked.", "YES, all shown."]; n = len(judged)
+    await begin("Check every page", ("open_page", {"url": base + "/orders"}), flow_id, flow_id, ("open_page", {"url": base + "/orders?page=2"}), flow_id); await done()
+    told = [x["text"] for x in log() if x["type"] == "result" and x["name"] == "finish_goal"]
+    check("a claim that isn't proven is sent back, and the run goes on", len(judged) == n + 2 and "Only the first page was checked" in told[0] and "before you claim it again" in told[1] and told[2] == "Confirmed" and log()[-1]["outcome"] == "reached", told)
+    wall = ("report_blocker", {"blocker": "No account", "needed": "Log in once"}); tries = [("list_flows", {"limit": i + 1}) for i in range(8)]
+    await begin("Read my profile", wall, *tries[:2], wall, wall, *tries[2:4], wall, *tries[4:6], wall); await done()
+    told = [x["ok"] for x in log() if x["type"] == "result" and x["name"] == "report_blocker"]
+    check("it may ask for help only after hitting the wall three times", told == [False] * 4 + [True] and log()[-1]["outcome"] == "blocked" and "Log in once" in log()[-1]["text"] and e.status()["run"]["ended"] == "blocked", (told, log()[-1]))
+    SCRIPT[:] = [("list_flows", {}), flow_id]; await e.say("explore", "I logged in, carry on"); await done()
+    check("and carries on once the user helped", log()[-1]["outcome"] == "reached" and "I logged in" in judged[-1])
     await begin("Never ends", *[("list_flows", {})] * 9, steps=3); await done()
     check("the step limit still ends a goal", log()[-1].get("outcome") == "limit", log()[-1])
     await e.start_run("explore", "Browse", 5); n = len(seen); await done()
     check("without a goal it still just explores", "outcome" not in log()[-1] and "like a thorough new user" in seen[n][0]["content"])
 
     # --- new instructions while it works
-    await begin("Look around", "SLOW", ("finish_goal", {"outcome": "partly", "summary": "Changed course"}))
+    await begin("Look around", "SLOW", ("finish_goal", {"checks": [{"requirement": "r", "proof": "p"}], "summary": "Changed course"}))
     n = len(seen); await until(lambda: len(seen) > n); t0 = time.monotonic()
     await e.say("explore", "Skip that, only look at orders"); await until(lambda: len(seen) > n + 1); took = time.monotonic() - t0
     check("an instruction cuts in while the model is thinking", took < 1.5 and "only look at orders" in said(), took)
     await done(); check("and the abandoned answer is never acted on", "never" not in json.dumps(log()) and "Changed course" in log()[-1]["text"], log())
     n = len(hits)
-    await begin("Add an order", ("open_page", {"url": base + "/orders"}), ref("Add order"), ("finish_goal", {"outcome": "blocked", "summary": "ok"}))
+    await begin("Add an order", ("open_page", {"url": base + "/orders"}), ref("Add order"), ("finish_goal", {"checks": [{"requirement": "r", "proof": "p"}], "summary": "ok"}))
     asked = await until(lambda: e.approvals.waiting); await e.say("explore", "Don't add anything"); await done()
     check("an instruction replaces a waiting question, and the form isn't sent", asked and not e.approvals.waiting and not any(h[0] == "POST" for h in hits[n:]) and "gave a new instruction" in said())
     n = len(hits)
-    await begin("Two at once", [("open_page", {"url": base + "/orders"}), ("open_page", {"url": base + "/second"})], ("finish_goal", {"outcome": "partly", "summary": "ok"}))
+    await begin("Two at once", [("open_page", {"url": base + "/orders"}), ("open_page", {"url": base + "/second"})], ("finish_goal", {"checks": [{"requirement": "r", "proof": "p"}], "summary": "ok"}))
     await until(lambda: any(h[2] == "/orders" for h in hits[n:])); await e.say("explore", "Stop there"); await done()
     check("actions already queued are skipped", not any(h[2] == "/second" for h in hits[n:]) and "user stepped in" in said(), hits[n:])
 
     # --- taking over the browser
     inp = e.browser.user_input
-    await begin("Read", ("open_page", {"url": base + "/orders"}), "SLOW", ("read_page", {}), ("go_back", {}), ("finish_goal", {"outcome": "partly", "summary": "ok"}))
+    await begin("Read", ("open_page", {"url": base + "/orders"}), "SLOW", ("read_page", {}), ("go_back", {}), ("finish_goal", {"checks": [{"requirement": "r", "proof": "p"}], "summary": "ok"}))
     n = len(seen); await until(lambda: len(seen) >= n + 2)
     check("the page is the AI's while it works", not e.user_may_drive())
     await e.take_control(); n = len(seen); await asyncio.sleep(0.7)
@@ -137,7 +152,7 @@ async def main():
     check("the AI is told, and can't read the page that was left open", "handed it back" in json.dumps(seen[n]) and "a page outside the scope" in json.dumps(seen[n]) and not any("OFFSCOPE" in json.dumps(m) or "/secret" in json.dumps(m) for m in seen))
     await begin("Pause", ("open_page", {"url": base + "/orders"}), "SLOW"); n = len(seen); await until(lambda: len(seen) >= n + 2)
     await e.take_control(); await e.stop_run(); check("Stop works while paused", not e.running and not e.paused)
-    await begin("Log in", ("open_page", {"url": base + "/orders"}), ("ask_user_to_log_in", {}), ("finish_goal", {"outcome": "partly", "summary": "ok"}))
+    await begin("Log in", ("open_page", {"url": base + "/orders"}), ("ask_user_to_log_in", {}), ("finish_goal", {"checks": [{"requirement": "r", "proof": "p"}], "summary": "ok"}))
     await until(lambda: e.approvals.waiting); box = await e.browser.page.locator("input[name=item]").bounding_box()
     p = {"x": (box["x"] + 9) / 1279, "y": (box["y"] + 9) / 799}
     free = e.user_may_drive(); await inp([{"type": "down", **p}, {"type": "up", **p}, {"type": "text", "text": "HANDTYPED"}])
@@ -181,8 +196,10 @@ async def main():
         await pg.click("#whoBtn"); await until(lambda: len(seen) >= n + 7); check("handing back resumes the AI", not e.paused and e.running)
         await pg.fill("#sayText", "I added the order myself. Just find the API."); await pg.press("#sayText", "Enter")
         await pg.wait_for_selector("#logExplore .outcome.reached"); await shot("control-4-done")
-        check("an instruction from the window steers the run to its end", "added the order myself" in said() and await pg.inner_text("#runTitle") == "Finished")
+        check("an instruction from the window steers the run to its end", "added the order myself" in said() and await pg.inner_text("#runTitle") == "Goal reached")
         await pg.click("#logExplore .final button"); await pg.wait_for_selector(".detail pre"); check("evidence opens the request", "/api/orders" in await pg.inner_text(".detail h3"))
+        await pg.click("[data-view=browse]"); SCRIPT[:] = ["SLOW"]; await pg.fill("#sayText", "One more thing"); await pg.click("#sayGo"); await pg.click("#bStop"); await pg.wait_for_selector("#bMore:not([hidden])"); await shot("control-6-stopped")
+        SCRIPT[:] = [("read_page", {}), flow_id]; await pg.click("#bMore"); await pg.wait_for_selector("#runTitle:text-is('Goal reached')"); check("a stopped goal can be resumed with one click", "Carry on with the goal" in said())
         await pg.click("[data-view=browse]"); await pg.click("#bNew"); check("a new run can be started", await pg.is_visible("#bGo"))
         await pg.set_viewport_size({"width": 1040, "height": 680}); await shot("control-5-small")
         check("no errors in the window", not errs, errs); await b.close()

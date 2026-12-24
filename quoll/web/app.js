@@ -81,7 +81,8 @@ function applyRun(r) {
   if (ex) formOpen = false;
   $("browseForm").hidden = !formOpen; $("runCard").hidden = formOpen;
   $("bGo").disabled = op; $("bStop").hidden = !ex; $("bNew").hidden = ex;
-  $("runTitle").textContent = r.paused ? "Paused" : ex ? "Working" : "Finished";
+  $("runTitle").textContent = r.paused ? "Paused" : ex ? "Working" : {reached: "Goal reached", blocked: "Needs your help", stopped: "Stopped", error: "Interrupted"}[r.ended] || "Finished";
+  $("bMore").hidden = ex || op || !["blocked", "stopped", "error", "limit"].includes(r.ended);
   $("runGoal").textContent = r.goal || "Exploring the whole app";
   drawMeta(r); drawPlan(r.plan); $("plan").classList.toggle("over", !ex);
   $("sayForm").hidden = !(ex || r.can_continue); $("sayGo").disabled = op;
@@ -93,6 +94,7 @@ const short = n => n < 1000 ? n : n < 1e6 ? (n / 1000).toFixed(n < 1e4 ? 1 : 0) 
 const span = s => s < 60 ? s + " s" : s < 3600 ? Math.floor(s / 60) + " min" : s < 86400 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : `${Math.floor(s / 86400)} d ${Math.floor(s % 86400 / 3600)} h`;
 const drawMeta = r => $("runMeta").textContent = [`${r.steps} step${r.steps === 1 ? "" : "s"}`, span(r.seconds || 0), r.tokens && `${short(r.tokens)} tokens`].filter(Boolean).join(", ");
 const drawPlan = steps => fill($("plan"), steps.map(s => h("li", {class: s.status, title: s.status}, s.text)));
+$("bMore").onclick = guard(async () => applyStatus(await api("ai/say", {mode: "explore", message: S.run.goal ? "Carry on with the goal." : "Carry on where you stopped."})));
 $("bNew").onclick = () => { formOpen = true; applyRun(S.run); $("bUrl").focus(); };
 
 // ---------- the trail: one spot per request ----------
@@ -228,10 +230,10 @@ $("holdRes").onchange = guard(async e => applyStatus(await api("intercept", {res
 // ---------- AI log ----------
 const VERBS = {open_page: a => ["Open ", a.url], read_page: () => ["Read the page"], click: (a, l) => ["Click ", l || "control " + a.ref], type_text: (a, l) => ["Type ", `“${a.text}”`, l ? ` in ${l}` : ""],
   select_option: a => ["Choose ", a.option], scroll: a => ["Scroll ", a.direction || "down"], go_back: () => ["Go back"], ask_user_to_log_in: () => ["Ask you to log in"],
-  list_flows: () => ["Look through the traffic"], get_flow: a => ["Read request ", "#" + a.id], annotate_flow: a => ["Save a note on ", "#" + a.id],
+  finish_goal: () => ["Check whether the goal is reached"], report_blocker: () => ["Report a problem"], list_flows: () => ["Look through the traffic"], get_flow: a => ["Read request ", "#" + a.id], annotate_flow: a => ["Save a note on ", "#" + a.id],
   send_request: a => [`Send ${a.method} `, a.url], resend_flow: a => ["Resend ", `#${a.id}`, a.changes && Object.keys(a.changes).length ? " with " + JSON.stringify(a.changes).slice(0, 160) : ""],
   set_intercept: a => ["Change holding ", JSON.stringify(a)], list_held: () => ["Check what is held"], decide_held: a => [a.action === "drop" ? "Drop " : "Forward ", "#" + a.id], add_rule: a => ["Add a rule for ", a.host]};
-const OUTCOME = {reached: "Goal reached", partly: "Partly reached", blocked: "Blocked", limit: "Step limit reached"};
+const OUTCOME = {reached: "Goal reached", blocked: "Needs your help", limit: "Step limit reached"};
 function inline(t) {   // **bold** and `code`
   return t.split(/(\*\*[^*]+\*\*|`[^`]+`)/).map(p => p.startsWith("**") && p.length > 4 ? h("b", {}, p.slice(2, -2)) : p.startsWith("`") && p.length > 2 ? h("code", {}, p.slice(1, -1)) : p);
 }
@@ -252,7 +254,7 @@ function logEvent(ev) {
   const box = ev.mode === "explore" ? $("logExplore") : $("logOperate");
   const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   if (ev.type === "step" && ev.steps) drawMeta(ev);
-  if (ev.type === "step" || ev.name === "update_plan" || ev.name === "finish_goal") return;   // shown as the plan and the outcome
+  if (ev.type === "step" || ev.name === "update_plan") return;   // shown as the plan
   if (ev.type === "start") fill(box);
   else if (ev.type === "user") { box.querySelector(".blank")?.remove(); box.append(h("div", {class: "user"}, ev.text)); }
   else if (ev.type === "note") box.append(h("div", {class: "note"}, ev.text));

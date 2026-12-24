@@ -11,16 +11,21 @@ from quoll.engine import Engine
 from quoll.history import History
 from quoll.models import Flow, Request, Response
 
-results, seen, bad = [], [], []
+results, seen, bad, judged = [], [], [], []
 def check(name, ok, detail=""):
     results.append(bool(ok)); print("PASS" if ok else "FAIL", name, "" if ok else str(detail)[:600], flush=True)
 
 class Model(BaseHTTPRequestHandler):
     play = None          # (number of the request, messages) -> text, (tool, arguments) or an int for an HTTP error
     window = 10**9       # characters this model can read
+    judge_window = 10**9
     def log_message(self, *a): pass
     def do_POST(self):
         raw = self.rfile.read(int(self.headers["Content-Length"])).decode(); msgs = json.loads(raw)["messages"]
+        if msgs[0]["content"].startswith("You check whether"):
+            judged.append(raw); too_big = len(raw) > Model.judge_window; code = 400 if too_big else 200
+            b = json.dumps({"error": "prompt is too long"} if too_big else {"choices": [{"message": {"role": "assistant", "content": "YES"}}], "usage": {"total_tokens": 10}}).encode()
+            self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b); return
         seen.append(msgs); waiting = []
         for m in msgs:
             if m["role"] == "tool":
@@ -37,7 +42,7 @@ class Model(BaseHTTPRequestHandler):
             out = {"choices": [{"message": msg}], "usage": {"total_tokens": 10}}
         b = json.dumps(out).encode(); self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
 
-FINISH = ("finish_goal", {"outcome": "partly", "summary": "All done"})
+FINISH = ("finish_goal", {"checks": [{"requirement": "r", "proof": "p"}], "summary": "All done"})
 look = lambda n: ("list_flows", {"contains": f"area-{n}"})
 def flow(i, size=0, notes=""):
     f = Flow(request=Request(method="GET", scheme="http", host="127.0.0.1", port=80, path=f"/{i}", headers=[], body=b""))
@@ -54,8 +59,8 @@ async def main():
 
     await run("Go on", lambda n, m: look(n) if n <= 600 else FINISH)
     r = e.status()["run"]
-    check("a run goes far past the old 200 steps", len(seen) == 601 and log()[-1].get("outcome") == "partly", (len(seen), log()[-1]))
-    check("steps, time and tokens are counted", r["steps"] == 601 and r["tokens"] == 6010 and r["seconds"] >= 0, r)
+    check("a run goes far past the old 200 steps", len(seen) == 601 and log()[-1].get("outcome") == "reached", (len(seen), log()[-1]))
+    check("steps, time and tokens are counted", r["steps"] == 601 and r["tokens"] == 6020 and r["seconds"] >= 0, r)
 
     agent_module.ROOM = 40_000
     notes = lambda m: "conversation is getting too long" in m[-1]["content"]
@@ -70,20 +75,25 @@ async def main():
 
     Model.window = 60_000
     await run("Small model", lambda n, m: look("w" * 900 + str(n)) if n <= 150 else FINISH); Model.window = 10**9
-    check("a model with less room than expected is handled", log()[-1].get("outcome") == "partly" and "Small model" in json.dumps(seen[-1]), log()[-1])
+    check("a model with less room than expected is handled", log()[-1].get("outcome") == "reached" and "Small model" in json.dumps(seen[-1]), log()[-1])
+
+    for i in range(150): e.history.record(flow("long-address-" * 9 + str(i)))
+    Model.judge_window = 9_000; judged.clear(); await run("Small check", lambda n, m: FINISH); Model.judge_window = 10**9
+    check("the goal check makes do with less proof on a small model", len(judged) == 3 and log()[-1].get("outcome") == "reached", (len(judged), [len(j) for j in judged], log()[-1]))
+    await run("Only talk", lambda n, m: "I will do it soon."); check("an AI that only talks doesn't run up a bill forever", len(seen) == 8 and log()[-1]["outcome"] == "blocked", len(seen))
 
     waits = []
     async def quick(self, seconds): waits.append(seconds); await asyncio.sleep(0)
     real, agent_module.Agent._wait = agent_module.Agent._wait, quick
     await run("Survive", lambda n, m: look(n) if n <= 3 else 503 if n <= 15 else FINISH)
-    check("an outage is waited out", log()[-1].get("outcome") == "partly" and waits[:3] == [5, 10, 20] and waits[-1] == 300 and len(waits) == 12, (waits, log()[-1]))
+    check("an outage is waited out", log()[-1].get("outcome") == "reached" and waits[:3] == [5, 10, 20] and waits[-1] == 300 and len(waits) == 12, (waits, log()[-1]))
     await run("Bad key", lambda n, m: look(n) if n <= 3 else 401); check("a rejected key still stops the run", log()[-1]["type"] == "error" and len(seen) == 4, log()[-1])
     await run("Wrong from the start", lambda n, m: 503); check("a provider that never worked is reported at once", log()[-1]["type"] == "error" and len(seen) == 1)
     agent_module.Agent._wait = real
     await run("Interrupt the wait", lambda n, m: look(n) if n == 1 else 503 if n == 2 else FINISH, timeout=0)
     while len(seen) < 2: await asyncio.sleep(.01)
     await asyncio.sleep(.1); t = time.monotonic(); await e.say("explore", "try now"); await e.task
-    check("an instruction ends the wait early", time.monotonic() - t < 2 and log()[-1].get("outcome") == "partly")
+    check("an instruction ends the wait early", time.monotonic() - t < 2 and log()[-1].get("outcome") == "reached")
     await run("Stop the wait", lambda n, m: look(n) if n == 1 else 503, timeout=0)
     while len(seen) < 2: await asyncio.sleep(.01)
     await asyncio.sleep(.1); t = time.monotonic(); await e.stop_run(); check("Stop works during the wait", not e.running and time.monotonic() - t < 1)

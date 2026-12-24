@@ -32,8 +32,12 @@ sessions; delete the `browser` folder inside `~/.quoll-proxy` to clear it.
 
 ## Working together with the AI
 
-- **Goal.** The AI shows its plan, ticks off the steps, and ends with *Goal reached*, *Partly reached* or *Blocked*,
-  with links to the requests that show it. It judges the outcome itself, so check the evidence.
+- **Goal.** The AI shows its plan and works until the goal is reached. It can't just stop or settle for part of it.
+  When it says it is done, a separate check goes through every requirement and looks at the proof; if something is
+  missing, the AI has to go on. It may ask for your help, but only after the same work has hit a wall three times.
+  The check is done by your AI model too, so it can be wrong: look at the evidence it links to.
+- **Goals that may be impossible.** "Find a way to read another user's order" runs until it finds one or you stop
+  it. To let it end either way, write "check whether" instead of "find".
 - **No step limit.** A run lasts until the AI is done or you stop it, for days if need be. When the conversation gets
   too long the AI sums up its work and carries on, and it waits when your provider or connection is down. Every step
   is a paid request with most providers, so watch the step and token count and set a spending limit there. A run that

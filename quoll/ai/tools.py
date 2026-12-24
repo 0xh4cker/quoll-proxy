@@ -11,7 +11,7 @@ import copy
 import time
 from urllib.parse import urlsplit
 
-from ..guard import GuardError, MASK, apply_overrides, clean_glob, flow_for_ai, is_destructive
+from ..guard import GuardError, MASK, apply_overrides, clean_glob, flow_for_ai, is_destructive, redact_text
 from ..interceptor import MatchReplaceRule
 from ..models import Request
 
@@ -76,11 +76,16 @@ GOAL_TOOLS = [
         "steps": {"type": "array", "items": {"type": "object", "properties": {
             "text": STR, "status": {"type": "string", "enum": ["todo", "doing", "done", "blocked"]}},
             "required": ["text", "status"]}}}, ["steps"]),
-    _tool("finish_goal", "End the run and report to the user.", {
-        "outcome": {"type": "string", "enum": ["reached", "partly", "blocked"]},
-        "summary": {"type": "string", "description": "what you found or did, and what is missing"},
-        "evidence": {"type": "array", "items": INT, "description": "ids of the flows that show it"}},
-        ["outcome", "summary"]),
+    _tool("finish_goal", "Say that the whole goal is reached. The proof is checked before the run ends. "
+          "The page that is open now counts as proof too.", {
+        "summary": {"type": "string", "description": "what you found or did, for the user"},
+        "checks": {"type": "array", "description": "every requirement in the goal, one by one", "items": {
+            "type": "object", "properties": {"requirement": STR, "proof": STR}, "required": ["requirement", "proof"]}},
+        "evidence": {"type": "array", "items": INT, "description": "ids of the flows that prove it"}},
+        ["summary", "checks"]),
+    _tool("report_blocker", "Say that you can't go on without the user. Only after you tried several other ways.", {
+        "blocker": {"type": "string", "description": "what stands in the way and what you tried"},
+        "needed": {"type": "string", "description": "what the user should do"}}, ["blocker", "needed"]),
 ]
 
 TOOLSETS = {
@@ -145,12 +150,28 @@ class Dispatcher:
         return {"saved": True}
 
     async def _t_finish_goal(self, a):
-        if a["outcome"] not in ("reached", "partly", "blocked"):
-            raise GuardError("outcome must be reached, partly or blocked")
         if not str(a["summary"]).strip():
             raise GuardError("write a summary for the user")
+        if not a["checks"]:
+            raise GuardError("list every requirement of the goal with its proof")
         evidence = [self._flow({"id": i}).id for i in a.get("evidence") or []]   # no made-up ids
-        return {"finished": a["outcome"], "evidence": list(dict.fromkeys(evidence))[:20]}
+        return {"finished": True, "evidence": list(dict.fromkeys(evidence))[:20]}
+
+    async def _t_report_blocker(self, a):
+        return {"blocker": f"{str(a['blocker'])[:3000]}\n\n**What it needs from you:** {str(a['needed'])[:1000]}"}
+
+    async def proof(self, ids: list[int]) -> dict:
+        """What the goal check gets to see. The same limits apply as for the AI itself."""
+        out = {"flows": [self._view(self._flow({"id": i}), body_limit=6000) for i in ids]}
+        page = self.e.browser.page
+        if page and self.e.interceptor.ai_allowed(urlsplit(page.url).hostname or ""):
+            try:
+                out["open_page"] = {"url": redact_text(page.url), "text": redact_text(await page.inner_text("body", timeout=4000))[:5000]}
+            except Exception:
+                pass      # it is loading or gone
+        rows = self.e.history.list(limit=200, allow=self.e.interceptor.ai_allowed)
+        out["all_requests_newest_first"] = [f"#{r['id']} {r['method']} {redact_text(r['url'])[:160]} {r['status'] or r['state']}" for r in rows]
+        return out
 
     # --- browser -----------------------------------------------------------
     async def _browser(self):
