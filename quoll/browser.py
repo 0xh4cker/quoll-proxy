@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .guard import GuardError, is_destructive, redact_text
+from .guard import AWAY, GuardError, is_destructive, redact_text
 
 # Tags visible controls with a number the model can refer to.
 _OBSERVE_JS = r"""
@@ -473,6 +473,8 @@ class BrowserSession:
                 "Click and type right on the live page. The AI is paused and can't see what you type.", timeout=900)
         finally:
             self.ai_driving = True
+        if ok == AWAY:
+            raise GuardError("the user is away and can't log in now. Continue without an account.")
         if not ok:
             raise GuardError("the user skipped logging in. Continue without an account.")
         host = urlsplit(self._need_page().url).hostname or ""

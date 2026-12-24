@@ -8,6 +8,7 @@ Limits on what the AI may do, enforced in code rather than in the prompt.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import fnmatch
 import ipaddress
 import itertools
@@ -15,6 +16,8 @@ import re
 from urllib.parse import urlsplit
 
 MASK = "[redacted]"
+JOB = contextvars.ContextVar("job", default="")      # which AI job is running this code: "explore" or "operate"
+AWAY = "away"      # the answer to every question while the user is away
 
 
 class GuardError(Exception):
@@ -52,6 +55,22 @@ def match_scope(host: str, scope: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(host, g) for g in scope)
 
 
+async def is_local(host: str) -> bool:
+    """Whether a host is this computer or something in its own network, such as the router."""
+    host = host.removeprefix("*.").strip("[]")
+    try:
+        return not ipaddress.ip_address(host).is_global
+    except ValueError:
+        pass
+    if "." not in host or host.endswith((".local", ".internal", ".lan", ".home", ".localhost")):
+        return True
+    try:
+        found = await asyncio.wait_for(asyncio.get_running_loop().getaddrinfo(host, None), 5)
+        return any(not ipaddress.ip_address(f[4][0].split("%")[0]).is_global for f in found)
+    except (OSError, ValueError, asyncio.TimeoutError):
+        return False      # it can't be reached anyway
+
+
 # --- risk ------------------------------------------------------------------
 _DESTRUCTIVE = re.compile(
     r"\b(delete|remove|destroy|erase|wipe|deactivate|disable|terminate|revoke|reset|"
@@ -71,14 +90,17 @@ class Approvals:
         self._emit = emit
         self._ids = itertools.count(1)
         self.waiting: dict[int, tuple[dict, asyncio.Future]] = {}
+        self.away = False      # nobody is there to answer: every question gets AWAY
 
     def pending(self) -> list[dict]:
         return [d for d, _ in self.waiting.values()]
 
-    async def ask(self, kind: str, title: str, detail: str = "", timeout: float = 300) -> bool | None:
-        """None: nobody answered."""
+    async def ask(self, kind: str, title: str, detail: str = "", timeout: float = 300) -> bool | str | None:
+        """None: nobody answered in time. AWAY: the user said not to ask."""
+        if self.away:
+            return AWAY
         aid = next(self._ids)
-        item = {"id": aid, "kind": kind, "title": title, "detail": detail[:1500]}
+        item = {"id": aid, "kind": kind, "title": title, "detail": detail[:1500], "mode": JOB.get()}
         fut = asyncio.get_running_loop().create_future()
         self.waiting[aid] = (item, fut)
         await self._emit("approvals", {"pending": self.pending()})
@@ -90,10 +112,16 @@ class Approvals:
             self.waiting.pop(aid, None)
             await self._emit("approvals", {"pending": self.pending()})
 
-    def withdraw(self, reason: str, keep: tuple = ()):
-        """The user did something else instead of answering."""
+    def set_away(self, on: bool):
+        self.away = on
+        for _, fut in list(self.waiting.values()):
+            if on and not fut.done():
+                fut.set_result(AWAY)
+
+    def withdraw(self, reason: str, mode: str):
+        """The user did something else instead of answering this job."""
         for item, fut in list(self.waiting.values()):
-            if item["kind"] not in keep and not fut.done():
+            if item["mode"] == mode and not fut.done():
                 fut.set_exception(GuardError(reason))
 
     def answer(self, aid: int, ok: bool) -> bool:

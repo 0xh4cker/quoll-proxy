@@ -77,6 +77,13 @@ class Say(BaseModel):
     mode: Literal["explore", "operate"]
     message: str
 
+class Stop(BaseModel):
+    mode: Literal["explore", "operate", ""] = ""
+
+class Away(BaseModel):
+    on: bool
+    hosts: bool = False
+
 class Control(BaseModel):
     take: bool
 
@@ -236,14 +243,18 @@ def create_app(engine: Engine, ui_host: str, ui_port: int) -> FastAPI:
         return engine.status()
 
     @app.post("/api/ai/stop")
-    async def ai_stop():
-        await engine.stop_run()
+    async def ai_stop(b: Stop):
+        await engine.stop_run(b.mode)
+        return engine.status()
+
+    @app.post("/api/away")
+    async def away(b: Away):
+        await engine.set_away(b.on, b.hosts)
         return engine.status()
 
     @app.post("/api/ai/reset")
     async def ai_reset():
-        if engine.running and engine.run_mode == "operate":
-            await engine.stop_run()
+        await engine.stop_run("operate")
         engine.chat = Talk()
         engine.logs["operate"].clear()
         engine._run_changed = True
@@ -262,7 +273,7 @@ def create_app(engine: Engine, ui_host: str, ui_port: int) -> FastAPI:
     @app.post("/api/browser/close")
     async def browser_close():
         if engine.browser.ai_driving or engine.paused:
-            await engine.stop_run()
+            await engine.stop_run(engine.run_mode)
         await engine.browser.stop()
         return engine.status()
 

@@ -42,6 +42,7 @@ function show(v) {
   document.querySelectorAll(".nav").forEach(b => b.dataset.view === v ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"));
   if (v === "traffic") drawRows();
   if (v === "held") loadHeld();
+  for (const box of [$("logExplore"), $("logOperate")]) box.scrollTop = box.scrollHeight;   // a hidden log can't keep up
 }
 document.querySelectorAll(".nav").forEach(b => b.onclick = () => show(b.dataset.view));
 
@@ -51,7 +52,7 @@ const setIf = (el, v) => { if (document.activeElement !== el) el.value = v; };
 function applyStatus(s) {
   const first = !S; S = s;
   $("holdReq").checked = s.intercept.requests; $("holdRes").checked = s.intercept.responses;
-  $("nHeld").textContent = s.held || "";
+  $("nHeld").textContent = s.held || ""; $("away").checked = s.away.on;
   $("listener").textContent = `Proxy on ${s.proxy.host}:${s.proxy.port}`;
   $("addrText").textContent = `${s.proxy.host}:${s.proxy.port}`;
   $("model").textContent = s.provider.model || "No model chosen";
@@ -81,18 +82,19 @@ function applyBrowser(b) {
 }
 let formOpen = null;   // the start form, or the card of the current run
 function applyRun(r) {
-  const ex = r.active && r.mode === "explore", op = r.active && r.mode === "operate";
+  const ex = r.active, op = r.asking;
   if (ex) formOpen = false;
   formOpen ??= !r.can_continue;      // just opened: show the run from last time
   $("browseForm").hidden = !formOpen; $("runCard").hidden = formOpen;
-  $("bGo").disabled = op; $("bStop").hidden = !ex; $("bNew").hidden = ex;
+  $("bStop").hidden = !ex; $("bNew").hidden = ex;
   $("runTitle").textContent = r.paused ? "Paused" : ex ? "Working" : {reached: "Goal reached", blocked: "Needs your help", stopped: "Stopped", error: "Interrupted", interrupted: "Interrupted", budget: "Spending limit reached"}[r.ended] || "Finished";
-  $("bMore").hidden = ex || op || !["blocked", "stopped", "error", "limit", "interrupted", "budget"].includes(r.ended);
+  $("bMore").hidden = ex || !["blocked", "stopped", "error", "limit", "interrupted", "budget"].includes(r.ended);
   $("runGoal").textContent = r.goal || "Exploring the whole app";
   drawMeta(r); drawPlan(r.plan); $("plan").classList.toggle("over", !ex);
-  $("sayForm").hidden = !(ex || r.can_continue); $("sayGo").disabled = op;
+  $("sayForm").hidden = !(ex || r.can_continue);
   $("sayText").placeholder = ex ? "Change course at any time: “Skip billing, look at the team page”" : "Carry on with another instruction";
-  $("askGo").textContent = op ? "Send" : "Ask"; $("askStop").hidden = !op; $("askGo").disabled = ex;
+  $("askGo").textContent = op ? "Send" : "Ask"; $("askStop").hidden = !op;
+  $("askText").placeholder = ex ? "Auto-browse is working and has the browser. Ask how it's going, or have a request compared or replayed" : "Compare how flow 12 and flow 15 respond when the id changes";
   drawWho();
 }
 const short = n => n < 1000 ? n : n < 1e6 ? (n / 1000).toFixed(n < 1e4 ? 1 : 0) + "k" : (n / 1e6).toFixed(1) + "M";
@@ -236,7 +238,7 @@ $("holdRes").onchange = guard(async e => applyStatus(await api("intercept", {res
 // ---------- AI log ----------
 const VERBS = {open_page: a => ["Open ", a.url], read_page: () => ["Read the page"], click: (a, l) => ["Click ", l || "control " + a.ref], type_text: (a, l) => ["Type ", `“${a.text}”`, l ? ` in ${l}` : ""],
   select_option: a => ["Choose ", a.option], scroll: a => ["Scroll ", a.direction || "down"], go_back: () => ["Go back"], ask_user_to_log_in: () => ["Ask you to log in"],
-  finish_goal: () => ["Check whether the goal is reached"], report_blocker: () => ["Report a problem"], list_flows: () => ["Look through the traffic"], get_flow: a => ["Read request ", "#" + a.id], annotate_flow: a => ["Save a note on ", "#" + a.id],
+  finish_goal: () => ["Check whether the goal is reached"], report_blocker: () => ["Report a problem"], auto_browse_status: () => ["Look at what Auto-browse is doing"], list_flows: () => ["Look through the traffic"], get_flow: a => ["Read request ", "#" + a.id], annotate_flow: a => ["Save a note on ", "#" + a.id],
   send_request: a => [`Send ${a.method} `, a.url], resend_flow: a => ["Resend ", `#${a.id}`, a.changes && Object.keys(a.changes).length ? " with " + JSON.stringify(a.changes).slice(0, 160) : ""],
   set_intercept: a => ["Change holding ", JSON.stringify(a)], list_held: () => ["Check what is held"], decide_held: a => [a.action === "drop" ? "Drop " : "Forward ", "#" + a.id], add_rule: a => ["Add a rule for ", a.host]};
 const OUTCOME = {reached: "Goal reached", blocked: "Needs your help", limit: "Step limit reached"};
@@ -258,7 +260,7 @@ function md(text) {
 }
 function logEvent(ev) {
   const box = ev.mode === "explore" ? $("logExplore") : $("logOperate");
-  const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  const stick = ev.type === "user" || box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   if (ev.type === "step" && ev.steps) drawMeta(ev);
   if (ev.type === "step" || ev.name === "update_plan") return;   // shown as the plan
   if (ev.type === "start") fill(box);
@@ -288,8 +290,8 @@ async function startBrowse() {
     message: goal ? `Goal: ${goal}\nStart address: ${full}` : `Browse this app: ${full}\nCover the whole app.`}));
 }
 $("browseForm").onsubmit = guard(async () => { try { await startBrowse(); } catch (e) { throw e instanceof TypeError ? new Error("That address doesn't look right.") : e; } });
-const stop = guard(async () => applyStatus(await api("ai/stop", {})));
-$("bStop").onclick = $("askStop").onclick = stop;
+const stop = mode => guard(async () => applyStatus(await api("ai/stop", {mode})));
+$("bStop").onclick = stop("explore"); $("askStop").onclick = stop("operate");
 // An instruction cuts into the current run, or carries on after it.
 $("sayForm").onsubmit = guard(async () => {
   const t = $("sayText").value.trim(); if (!t) return;
@@ -303,7 +305,7 @@ enterSends($("sayText"), $("sayForm"));
 const page = $("page"), keys = $("keys"), pick = $("pick");
 function drawWho() {
   if (!S) return;
-  const b = S.browser, r = S.run, busy = r.active && (b.ai_driving || r.paused || !r.your_turn), mine = r.your_turn;
+  const b = S.browser, r = S.run, busy = (r.active || r.asking) && (b.ai_driving || r.paused || !r.your_turn), mine = r.your_turn;
   $("who").hidden = !b.running || !busy;
   $("who").className = "who" + (mine ? " mine" : "");
   $("whoText").textContent = taking ? "Finishing the current action…" : mine ? "You're using the page. The AI is waiting." : "The AI is using the page. Click it to take over.";
@@ -440,11 +442,22 @@ function dock(list) {
   if (!a) { d.hidden = true; docked = 0; return; }
   if (docked === a.id) return; docked = a.id;
   const login = a.kind === "login", scope = a.kind === "scope", ans = ok => guard(() => api("approvals/" + a.id, {ok}));
-  fill(d, h("h2", {}, login || scope ? a.title : `The AI wants to: ${a.title}`), a.detail ? h("p", {}, a.detail) : null,
+  fill(d, h("h2", {}, login || scope ? a.title : `${a.mode === "operate" ? "Ask AI" : "The AI"} wants to: ${a.title}`), a.detail ? h("p", {}, a.detail) : null,
     scope ? h("p", {class: "note"}, "Say yes only if you may test this host. It is then added to your scope, and the AI can use it from now on.") : null,
     h("div", {class: "line"}, h("button", {class: "main", onclick: ans(true)}, login ? "Continue" : scope ? "Yes, add it to my scope" : "Allow once"), h("button", {class: "quiet", onclick: ans(false)}, login ? "Skip login" : scope ? "No, leave it alone" : "Don't allow")));
   d.hidden = false;
 }
+
+// ---------- away: nothing is asked ----------
+$("away").onchange = guard(async e => {
+  const on = e.target.checked;
+  e.target.checked = S.away.on;      // it changes once the user has seen what they allow
+  if (!on) return applyStatus(await api("away", {on: false}));
+  $("awayBox").hidden = false; $("awayYes").focus();
+});
+$("awayNo").onclick = () => $("awayBox").hidden = true;
+$("awayYes").onclick = guard(async () => { applyStatus(await api("away", {on: true, hosts: $("awayHosts").checked})); $("awayBox").hidden = true; });
+$("awayBox").addEventListener("keydown", e => { if (e.key === "Escape") { $("awayBox").hidden = true; $("away").focus(); } });
 
 // ---------- setup ----------
 const PRESETS = [["DeepSeek", "https://api.deepseek.com", "deepseek-flash"], ["OpenAI", "https://api.openai.com/v1", ""], ["Claude", "https://api.anthropic.com/v1", ""],
@@ -498,7 +511,7 @@ function connect() {
     else if (event === "plan") { S.run.plan = data.plan; drawPlan(data.plan); }
     else if (event === "intercept") { $("nHeld").textContent = data.count || ""; if (view === "held") loadHeld(); }
     else if (event === "point") showPoint(data);
-    else if (event === "ai") { logEvent(data); showDirect(data); if (data.type === "call" && S?.run.mode === "explore") $("liveDot").className = "dot ai"; }
+    else if (event === "ai") { logEvent(data); showDirect(data); if (data.type === "call" && data.mode === "explore") $("liveDot").className = "dot ai"; }
     else if (event === "approvals") { dock(data.pending); api("status").then(applyStatus).catch(() => {}); }
   };
   ws.onclose = () => setTimeout(connect, 1500);

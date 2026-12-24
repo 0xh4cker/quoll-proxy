@@ -50,6 +50,7 @@ class Interceptor:
         self.intercept_responses = False
         # scope: list of host globs that are in scope. Empty => everything.
         self.scope: list[str] = []
+        self.guests: list[str] = []      # hosts the AI may use until the user is back
         self.match_replace: list[MatchReplaceRule] = []
 
         # id -> (Flow, asyncio.Future resolving to "forward"/"drop", "request"/"response")
@@ -75,7 +76,7 @@ class Interceptor:
 
     def ai_allowed(self, host: str) -> bool:
         """The AI needs an explicit scope: an empty one allows it nothing."""
-        return bool(self.scope) and match_scope(host, self.scope)
+        return bool(self.scope) and match_scope(host, self.scope + self.guests)
 
     # --- match/replace -----------------------------------------------------
     def apply_match_replace(self, flow: Flow, phase: str):

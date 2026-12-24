@@ -11,7 +11,7 @@ import copy
 import time
 from urllib.parse import urlsplit
 
-from ..guard import GuardError, MASK, apply_overrides, clean_glob, flow_for_ai, is_destructive, redact_text
+from ..guard import JOB, GuardError, MASK, apply_overrides, clean_glob, flow_for_ai, is_destructive, redact_text
 from ..interceptor import MatchReplaceRule
 from ..models import Request
 from . import plain
@@ -74,6 +74,11 @@ CONTROL_TOOLS = [
         "name": STR}, ["part", "pattern", "replacement", "host"]),
 ]
 
+OPERATE_TOOLS = [
+    _tool("auto_browse_status", "What Auto-browse is doing or did last: its goal, plan and latest activity. "
+          "It is a separate AI that can work at the same time as you. While it does, only it can use the browser."),
+]
+
 GOAL_TOOLS = [
     _tool("update_plan", "Show the user your plan. Send every step each time.", {
         "steps": {"type": "array", "items": {"type": "object", "properties": {
@@ -93,14 +98,20 @@ GOAL_TOOLS = [
 
 TOOLSETS = {
     "explore": BROWSER_TOOLS + READ_TOOLS,
-    "operate": READ_TOOLS + CONTROL_TOOLS + BROWSER_TOOLS,
+    "operate": READ_TOOLS + CONTROL_TOOLS + BROWSER_TOOLS + OPERATE_TOOLS,
     "goal": GOAL_TOOLS + BROWSER_TOOLS + READ_TOOLS + CONTROL_TOOLS,
 }
+
+
+ON_PAGE = {t["function"]["name"] for t in BROWSER_TOOLS}
+BY_NUMBER = {"click", "type_text", "select_option"}
 
 
 class Dispatcher:
     def __init__(self, engine):
         self.e = engine
+        self.page_lock = asyncio.Lock()      # one action in the browser at a time
+        self.page_job = ""                   # who used the browser last
         self._last_send = 0.0
 
     async def call(self, mode: str, name: str, args: dict) -> dict:
@@ -109,7 +120,17 @@ class Dispatcher:
         if not self.e.interceptor.scope:
             return {"error": "no scope is set. Ask the user to add their target in Quoll first."}
         try:
-            return await getattr(self, f"_t_{name}")(args)
+            if name not in ON_PAGE:
+                return await getattr(self, f"_t_{name}")(args)
+            async with self.page_lock:
+                me = JOB.get()
+                if me == "operate" and "explore" in self.e.jobs:
+                    raise GuardError("Auto-browse is using the browser now. Use the captured traffic, send_request or "
+                                     "resend_flow instead, or tell the user it has to wait")
+                if name in BY_NUMBER and self.page_job not in (me, ""):
+                    raise GuardError("someone else used the browser since you read the page. Read it again first")
+                self.page_job = me
+                return await getattr(self, f"_t_{name}")(args)
         except GuardError as exc:
             return {"error": str(exc)}
         except KeyError as exc:
@@ -140,6 +161,18 @@ class Dispatcher:
             await asyncio.sleep(wait)
         self._last_send = time.monotonic()
         return await self.e.repeater.send_built(req, source="ai")
+
+    async def _t_auto_browse_status(self, a):
+        b = self.e.browse
+        if not b:
+            return {"working": False, "note": "Auto-browse hasn't been used yet"}
+        lines = []
+        for x in list(self.e.logs["explore"])[-40:]:
+            text = f"{x['name']} {x['args']}" if x["type"] == "call" else x.get("text", "")
+            lines.append(f"{x['type']}: {text[:300]}")
+        out = {"working": "explore" in self.e.jobs, "ended": b["ended"], "goal": b["goal"], "steps": b["steps"],
+               "plan": self.e.plan, "latest_activity": lines}
+        return {k: v for k, v in out.items() if v not in ("", [])}
 
     # --- goal --------------------------------------------------------------
     async def _t_update_plan(self, a):

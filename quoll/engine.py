@@ -9,6 +9,7 @@ import time
 import traceback
 from collections import deque
 from contextlib import aclosing
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -17,7 +18,7 @@ from .ai.providers import ProviderConfig
 from .ai.tools import Dispatcher
 from .browser import BrowserSession
 from .certs import CertStore
-from .guard import Approvals, GuardError, clean_glob, redact_text
+from .guard import AWAY, JOB, Approvals, GuardError, clean_glob, is_local, redact_text
 from .history import History
 from .interceptor import Interceptor
 from .models import number_after
@@ -51,6 +52,15 @@ class Hub:
                 self.clients.discard(ws)
 
 
+@dataclass
+class Job:
+    """An AI at work. Auto-browse and Ask AI can each have one, at the same time."""
+    agent: Agent
+    since: float                             # when its time was last counted
+    counted: tuple = (0, 0.0, 0)             # its tokens, cost and unpriced tokens so far
+    task: asyncio.Task | None = None
+
+
 def _talk(saved: list) -> Talk:
     talk = Talk(saved[0])
     talk.asks = saved[1]
@@ -77,9 +87,8 @@ class Engine:
         self.settings = dict(DEFAULTS)
         self.dispatcher = Dispatcher(self)
 
-        self.task: asyncio.Task | None = None
-        self.agent: Agent | None = None
-        self.run_mode = ""
+        self.jobs: dict[str, Job] = {}     # by panel: "explore" (Auto-browse) and "operate" (Ask AI)
+        self.away_hosts = False            # while the user is away, new hosts are fine too
         self.browse: dict | None = None    # the latest auto-browse: its goal and conversation
         self.plan: list[dict] = []
         self.logs = {"explore": deque(maxlen=500), "operate": deque(maxlen=500)}
@@ -194,7 +203,7 @@ class Engine:
                 b = self.browse
                 state["run"] = json.dumps(b and {
                     "browse": {k: v for k, v in b.items() if k != "messages"}, "talk": [b["messages"], b["messages"].asks],
-                    "active": self.running and self.run_mode == "explore", "plan": self.plan, "log": list(self.logs["explore"])})
+                    "active": "explore" in self.jobs, "plan": self.plan, "log": list(self.logs["explore"])})
                 state["chat"] = json.dumps({"talk": [self.chat, self.chat.asks], "log": list(self.logs["operate"])})
             try:
                 await asyncio.to_thread(self.store.write, wiped, list(gone), [dump(f) for f in flows], state)
@@ -267,6 +276,7 @@ class Engine:
             "settings": self.settings, "save_problem": self.save_problem, "browser": self.browser.state(),
             "run": self.run_state(), "spent": self.spent,
             "approvals": self.approvals.pending(),
+            "away": {"on": self.approvals.away, "hosts": self.away_hosts, "used": self.interceptor.guests},
         }
 
     # --- rules the AI layer relies on --------------------------------------
@@ -290,11 +300,21 @@ class Engine:
         except ValueError as exc:
             raise GuardError(f"{host} can't be in scope: {exc}") from exc
         yes = await self.approvals.ask("scope", f"Is {glob} in your scope?", what[:300])
+        if yes == AWAY:
+            if not self.away_hosts:
+                raise GuardError(f"{host} is not in the scope, and the user is away. Go on without it for now")
+            if await is_local(glob):      # a page could send the AI to the user's router or other devices
+                raise GuardError(f"{host} is in the user's own network and not in the scope. Leave it alone")
+            if glob not in self.interceptor.guests:
+                self.interceptor.guests.append(glob)
+                await self._log(JOB.get(), {"type": "note", "text": f"While you're away: went to {glob}, which isn't in your scope."})
+                await self.emit("status", self.status())
+            return
         if yes:
             refused = dict(self._not_in_scope)
             self.set_scope([*self.interceptor.scope, glob])
             self._not_in_scope.update(refused)
-            await self._log(self.run_mode or "operate", {"type": "note", "text": f"You added {glob} to the scope."})
+            await self._log(JOB.get() or "operate", {"type": "note", "text": f"You added {glob} to the scope."})
             await self.emit("status", self.status())
             return
         self._not_in_scope[host] = (f"the user said {host} is not in scope. Leave it alone" if yes is False else
@@ -304,8 +324,28 @@ class Engine:
     async def confirm(self, kind: str, title: str, detail: str = ""):
         if kind == "write" and not self.settings["ask_writes"]:
             return
-        if not await self.approvals.ask(kind, title, detail):
+        yes = await self.approvals.ask(kind, title, detail)
+        if yes == AWAY:
+            await self._log(JOB.get(), {"type": "note", "text": f"While you're away, allowed: {title}"})
+        elif not yes:
             raise GuardError("the user declined this action")
+
+    async def set_away(self, on: bool, hosts: bool = False):
+        """The user leaves, and allows everything the AI would ask about. Until they are back or Quoll closes."""
+        self.away_hosts = on and hosts
+        if on:
+            self._forget_unanswered()
+            await self.set_intercept(False, False)      # a held request waits for the user too
+        else:
+            self.interceptor.guests.clear()
+        self.approvals.set_away(on)
+        for mode in list(self.jobs):
+            await self._log(mode, {"type": "note", "text": "You're away. The AI won't ask before it acts." if on else
+                                   "You're back. The AI asks again."})
+        await self.emit("status", self.status())
+
+    def _forget_unanswered(self):
+        self._not_in_scope = {h: why for h, why in self._not_in_scope.items() if "didn't answer" not in why}
 
     async def set_intercept(self, requests=None, responses=None):
         i = self.interceptor
@@ -324,15 +364,28 @@ class Engine:
         self._not_in_scope.clear()      # the user is changing their mind
         self.save()
 
-    # --- AI runs: one at a time, always stoppable --------------------------
+    # --- AI runs: one per panel, always stoppable --------------------------
     @property
     def running(self) -> bool:
-        return self.task is not None and not self.task.done()
+        return bool(self.jobs)
+
+    @property
+    def run_mode(self) -> str:
+        """The job that has the browser. Auto-browse comes first."""
+        return "explore" if "explore" in self.jobs else "operate" if self.jobs else ""
+
+    @property
+    def agent(self) -> Agent | None:
+        return self.jobs[self.run_mode].agent if self.jobs else None
+
+    @property
+    def task(self) -> asyncio.Task | None:
+        return self.jobs[self.run_mode].task if self.jobs else None
 
     async def start_run(self, mode: str, message: str, max_steps: int | None = None, goal: str = "",
                         follow_up: bool = False):
         """mode is the panel: "explore" (Auto-browse) or "operate" (Ask AI). It runs until it is done."""
-        if self.running:
+        if mode in self.jobs:
             raise GuardError("The AI is already working. Stop it first.")
         if not self.interceptor.scope:
             raise GuardError("Add your target to the scope first.")
@@ -352,24 +405,29 @@ class Engine:
             self.plan = []
             self.logs["explore"].clear()
             await self._log(mode, {"type": "start", "goal": goal})
-        self.agent = Agent(self.dispatcher, self.provider, kind, messages, max_steps)
-        self._since = time.monotonic()
-        self._counted = (0, 0.0, 0)
-        self.run_mode = mode
+        agent = Agent(self.dispatcher, self.provider, kind, messages, max_steps)
+        other = self.jobs.get("operate")
+        if mode == "explore" and other:      # it needs the browser, so Ask AI lets go of it
+            if self.dispatcher.page_lock.locked():
+                self.approvals.withdraw("not done, because Auto-browse started and uses the browser now", "operate")
+            if other.agent.paused:
+                other.agent.resume()
         if mode in self._reopened:
             self._reopened.discard(mode)
             if mode == "operate" or follow_up:
-                self.agent.tell("Quoll was closed and opened again since the last message. Its browser starts fresh: no page "
+                agent.tell("Quoll was closed and opened again since the last message. Its browser starts fresh: no page "
                                 "is open, old element numbers are no longer valid, and you may be signed out.")
-        if not follow_up:
+        if mode == "explore" and not follow_up:
             self._not_in_scope.clear()
         self._run_changed = True
-        self.task = asyncio.create_task(self._run(self.agent, mode, message, mode == "operate" or follow_up))
+        job = self.jobs[mode] = Job(agent, time.monotonic())
+        job.task = asyncio.create_task(self._run(job, mode, message, mode == "operate" or follow_up))
+        await asyncio.sleep(0)      # let it begin: a task cancelled before that never cleans up
         await self.emit("status", self.status())
 
     def run_state(self) -> dict:
         b = self.browse or {}
-        return {"active": self.running, "mode": self.run_mode, "paused": self.paused,
+        return {"active": "explore" in self.jobs, "asking": "operate" in self.jobs, "paused": self.paused,
                 "your_turn": self.user_may_drive(),
                 "goal": b.get("goal", ""), "plan": self.plan, "ended": b.get("ended", ""), "steps": b.get("steps", 0), "tokens": b.get("tokens", 0), "cost": b.get("cost", 0),
                 "seconds": round(b.get("seconds", 0)), "can_continue": bool(b)}
@@ -384,23 +442,23 @@ class Engine:
         message = message.strip()[:8000]
         if not message:
             raise GuardError("Write an instruction first.")
-        self._not_in_scope = {h: why for h, why in self._not_in_scope.items() if "didn't answer" not in why}      # the user is back
-        if self.running and self.agent.closed:      # it is writing its last line
-            await asyncio.wait([self.task], timeout=5)
-        if not self.running:
+        self._forget_unanswered()      # the user is back
+        job = self.jobs.get(mode)
+        if job and job.agent.closed:      # it is writing its last line
+            await asyncio.wait([job.task], timeout=5)
+            job = self.jobs.get(mode)
+        if not job:
             if mode == "explore" and not self.browse:
                 raise GuardError("Start an auto-browse first.")
             steps = self.browse["max_steps"] if mode == "explore" else None
             return await self.start_run(mode, message, steps, follow_up=True)
-        if mode != self.run_mode:
-            raise GuardError("The AI is working in the other panel. Stop it first.")
-        was_paused = self.paused
+        was_paused = job.agent.paused
         if was_paused:
             self._handed_back()
-        self.agent.tell("New instruction from the user. It replaces earlier ones where they conflict:\n" + message, ask=True)
+        job.agent.tell("New instruction from the user. It replaces earlier ones where they conflict:\n" + message, ask=True)
         if was_paused:
-            self.agent.resume()
-        self.approvals.withdraw("not done, because the user gave a new instruction")
+            job.agent.resume()
+        self.approvals.withdraw("not done, because the user gave a new instruction", mode)
         await self._log(mode, {"type": "user", "text": message})
         await self.emit("status", self.status())
 
@@ -414,7 +472,7 @@ class Engine:
             return
         agent = self.agent
         agent.pause()
-        self.approvals.withdraw("not done, because the user took over the browser. Ask again if it still matters.")
+        self.approvals.withdraw("not done, because the user took over the browser. Ask again if it still matters.", self.run_mode)
         await self.emit("status", self.status())
         try:
             await asyncio.wait_for(agent.idle.wait(), 60)
@@ -440,28 +498,28 @@ class Engine:
             await self._log(self.run_mode, {"type": "note", "text": "You handed the browser back."})
             await self.emit("status", self.status())
 
-    def _count(self, agent: Agent, mode: str):
+    def _count(self, job: Job, mode: str):
         """Add what this run used since the last look to the totals."""
-        c, now = agent.client, time.monotonic()
+        c, now = job.agent.client, time.monotonic()
         seen = (c.tokens, c.cost, c.unpriced)
-        tokens, cost, unpriced = (a - b for a, b in zip(seen, self._counted))
+        tokens, cost, unpriced = (a - b for a, b in zip(seen, job.counted))
         if mode == "explore":
             self.browse["tokens"] += tokens
             self.browse["cost"] += cost
-            self.browse["seconds"] += now - self._since
+            self.browse["seconds"] += now - job.since
         if tokens or cost or unpriced:
             self.spent["tokens"] += tokens
             self.spent["cost"] += cost
             self.spent["unpriced"] += unpriced
             self._spent_changed = True
-        self._counted, self._since = seen, now
+        job.counted, job.since = seen, now
 
     async def _log(self, mode: str, event: dict):
         event["mode"] = mode
         if mode == "explore" and self.browse and event["type"] in ("final", "error", "stopped"):
             self.browse["ended"] = event.get("outcome") or event["type"]
         if event["type"] == "step":
-            self._count(self.agent, mode)
+            self._count(self.jobs[mode], mode)
             if mode == "explore" and self.browse:
                 self.browse["steps"] += 1
                 event.update({k: self.browse[k] for k in ("steps", "tokens", "cost")}, seconds=round(self.browse["seconds"]))
@@ -472,11 +530,12 @@ class Engine:
         self._run_changed = True
         await self.emit("ai", event)
 
-    async def _run(self, agent: Agent, mode: str, message: str, show: bool):
+    async def _run(self, job: Job, mode: str, message: str, show: bool):
+        JOB.set(mode)
         try:
             if show:
                 await self._log(mode, {"type": "user", "text": message})
-            async with aclosing(agent.run(message)) as events:
+            async with aclosing(job.agent.run(message)) as events:
                 async for event in events:
                     await self._log(mode, event)
         except asyncio.CancelledError:
@@ -485,14 +544,17 @@ class Engine:
             traceback.print_exc()
             await self._log(mode, {"type": "error", "text": f"{type(exc).__name__}: {exc}"})
         finally:
-            self.browser.ai_driving = False
-            self._count(agent, mode)
-            self.task = None
+            if self.dispatcher.page_job in (mode, ""):
+                self.browser.ai_driving = False
+            self._count(job, mode)
+            self.jobs.pop(mode, None)
             self._run_changed = True
             await self.emit("status", self.status())
 
-    async def stop_run(self):
-        if self.running:
-            task = self.task
+    async def stop_run(self, mode: str = ""):
+        """Stop one job, or all of them."""
+        tasks = [j.task for m, j in self.jobs.items() if mode in (m, "")]
+        for task in tasks:
             task.cancel()
-            await asyncio.wait([task], timeout=5)
+        if tasks:
+            await asyncio.wait(tasks, timeout=5)

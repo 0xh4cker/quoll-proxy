@@ -36,6 +36,7 @@
     <header class="top">
       <canvas id="trail" title="Each spot is one request. Click a spot to open it."></canvas>
       <div class="switches">
+        <label class="switch" title="The AI goes on without asking you, for when you're away"><input type="checkbox" id="away"><i></i>Don't ask me</label>
         <label class="switch"><input type="checkbox" id="holdReq"><i></i>Hold requests</label>
         <label class="switch"><input type="checkbox" id="holdRes"><i></i>Hold responses</label>
       </div>
@@ -108,7 +109,7 @@
           <form id="scopeForm" class="line"><input id="scopeIn" placeholder="app.example.com or *.example.com" spellcheck="false" required><button class="main">Add host</button></form>
           <ul id="scopeList" class="chips"></ul>
           <h2>What the AI may do</h2>
-          <label class="opt"><input type="checkbox" data-set="ask_writes"><span>Ask me before it sends forms or changes data<small>Deleting, paying and signing out always ask, even with this off.</small></span></label>
+          <label class="opt"><input type="checkbox" data-set="ask_writes"><span>Ask me before it sends forms or changes data<small>Deleting, paying and signing out still ask with this off. “Don't ask me” at the top allows those too.</small></span></label>
           <label class="opt"><input type="checkbox" data-set="redact"><span>Hide cookies, tokens and passwords from the model<small>Catches the common formats. A secret in an unusual place can still get through.</small></span></label>
           <label class="opt"><input type="checkbox" data-set="show_browser"><span>Show the browser window<small>Opens a normal window as well. You can use the page from Auto-browse either way.</small></span></label>
           <label class="inline">Wait <input type="number" id="delay" min="0" max="30" step="0.1"> seconds between actions</label>
@@ -144,6 +145,12 @@
         </div>
       </section>
     </main>
+    <div id="awayBox" class="dock over" role="dialog" aria-labelledby="awayTitle" hidden>
+      <h2 id="awayTitle">Let the AI go on without asking?</h2>
+      <p>It will send forms and change, delete, buy or sign out of things without waiting for you. Use a test account. The activity log shows what it allowed itself. It stays on until you switch it off or close Quoll.</p>
+      <label class="opt"><input type="checkbox" id="awayHosts" checked><span>Also go to hosts outside my scope<small>Only while this is on. They aren't added to your scope. You are responsible for being allowed to test them.</small></span></label>
+      <div class="line"><button type="button" class="main" id="awayYes">Allow everything</button><button type="button" class="quiet" id="awayNo">Cancel</button></div>
+    </div>
     <div id="dock" class="dock" role="alertdialog" aria-label="The AI is asking" hidden></div>
     <div id="toast" class="toast" role="status" hidden></div>
   </div>

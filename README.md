@@ -89,7 +89,7 @@ sessions; delete the `browser` folder inside `~/.quoll-proxy` to clear it.
 | Traffic | All requests, with filters. The spots along the top are the same list: click one to open it |
 | Held | Stop requests or responses, edit them, then forward or drop |
 | Replay | Change a request and send it again |
-| Ask AI | Give it tasks on the captured traffic: read, compare, replay, hold, browse |
+| Ask AI | Give it tasks on the captured traffic: read, compare, replay, hold, browse. Works while Auto-browse runs, which then has the browser to itself |
 | Setup | Model, scope, permissions, match and replace, certificate |
 
 ![The traffic list with one request open](docs/traffic.png)
@@ -107,8 +107,13 @@ These are enforced in code (`quoll/guard.py`, `quoll/ai/tools.py`), not just ask
   Pages it opens still load their own third-party files, as in any browser.
 - It can't change the scope by itself. An empty scope means it can't do anything.
 - Sending forms and non-GET requests asks you first. You can turn that off.
-- Anything that looks like deleting, paying or signing out always asks. This goes by words in the button or address,
-  in English, so an oddly named button can get past it. Use a test account.
+- Anything that looks like deleting, paying or signing out asks as well, even with that turned off. This goes by
+  words in the button or address, in English, so an oddly named button can get past it. Use a test account.
+- **Don't ask me**, at the top of the window, is for when you're away: the AI then does all of the above without
+  asking. You choose whether that includes hosts outside your scope. Those are allowed only while the switch is on,
+  never hosts in your own network, and never a host you said no to in this run. The activity log shows everything it
+  allowed itself. The switch goes off when Quoll closes. A web page can try to trick an AI, and with this on nobody
+  checks, so use a test account.
 - Cookies, tokens and passwords are masked before traffic goes to the model. This catches common formats, not every
   possible one. The rest of the in-scope traffic does go to your AI provider. Use a local model if it must not.
   MartLLM passes requests on to independent sellers, who may be able to read them.
@@ -134,6 +139,7 @@ Set its HTTP and HTTPS proxy to `127.0.0.1:8081` and trust the certificate from 
     python tests/test_proxy.py
     python tests/test_ai.py
     python tests/test_control.py
+    python tests/test_together.py
     python tests/test_long.py
     python tests/test_session.py
 
