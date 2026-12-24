@@ -115,6 +115,10 @@ async def main():
     o._count(used); unknown = (o.cost, o.unpriced); o.config.own_price = [1, .5, 2]; o._count(used)
     check("other providers need a price, and then count too", unknown == (0, 1100) and abs(o.cost - (600 + 200 + 200) / 1e6) < 1e-12, (unknown, o.cost))
 
+    m = LLMClient(ProviderConfig("https://api.martllm.com/v1", "deepseek/deepseek-v4.1-flash"))
+    m._count({"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100, "cost_usd": 0.000123}); exact = (m.cost, m.unpriced, m.tokens); m._count({"prompt_tokens": 1000, "completion_tokens": 100})
+    check("MartLLM's own price for each call is used", exact == (0.000123, 0, 1100) and m.cost == 0.000123 and m.unpriced == 1100 and m.config.reports_cost and not ds.reports_cost, (exact, m.cost, m.unpriced))
+
     # --- what the model gets to read
     long = flow("long", 0); long.request.headers = [("User-Agent", "Mozilla"), ("Sec-Fetch-Mode", "cors"), ("Cookie", "sid=TOPSECRET"), ("X-Role", "admin")]
     long.response.headers = [("Date", "now"), ("Content-Security-Policy", "default-src 'self'")]; long.response.body = ("a" * 9000 + 'NEEDLE "password": "hunter2hunter2" ' + "b" * 9000).encode(); e.history.record(long)

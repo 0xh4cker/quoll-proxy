@@ -64,6 +64,11 @@ class ProviderConfig:
             return 0.0, 0.0, 0.0      # a model on this computer
         return DEEPSEEK.get(self.model) if host == "api.deepseek.com" else None
 
+    @property
+    def reports_cost(self) -> bool:
+        """MartLLM's prices change from call to call, and each answer says what it cost."""
+        return urlsplit(self.base_url).hostname == "api.martllm.com"
+
     def price(self, now: float | None = None) -> tuple | None:
         if self.own_price:
             return tuple(self.own_price)
@@ -75,7 +80,8 @@ class ProviderConfig:
     def to_public_dict(self) -> dict:
         return {"base_url": self.base_url, "model": self.model, "temperature": self.temperature,
                 "max_tokens": self.max_tokens, "api_key_set": bool(self.api_key),
-                "own_price": self.own_price, "list_price": self.list_price}
+                "own_price": self.own_price, "list_price": self.list_price,
+                "reports_cost": self.reports_cost}
 
 
 class ProviderError(Exception):
@@ -161,6 +167,10 @@ class LLMClient:
         sent, answer = int(used.get("prompt_tokens") or 0), int(used.get("completion_tokens") or 0)
         total = int(used.get("total_tokens") or sent + answer)
         self.tokens += total
+        exact = used.get("cost_usd")
+        if isinstance(exact, (int, float)) and 0 <= exact < 1000:
+            self.cost += exact
+            return
         price = self.config.price()
         if price and not any(price):
             return

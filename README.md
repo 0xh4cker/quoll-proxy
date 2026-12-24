@@ -59,8 +59,8 @@ sessions; delete the `browser` folder inside `~/.quoll-proxy` to clear it.
 - **No step limit.** A run lasts until the AI is done or you stop it, for days if need be. When the conversation gets
   too long the AI sums up its work and carries on, and it waits when your provider or connection is down. Every step
   is a paid request with most providers. The run shows about what it has cost, and **Setup** has the total and an
-  optional limit that pauses the AI each time a run has cost that much. Prices for DeepSeek are built in; for other
-  providers, enter yours. It's an estimate: set a spending limit at your provider too. *Think less* in
+  optional limit that pauses the AI each time a run has cost that much. Prices for DeepSeek are built in and
+  MartLLM reports its own; for other providers, enter yours. It's an estimate: set a spending limit at your provider too. *Think less* in
   Setup makes each step cheaper, but the AI may miss more. DeepSeek also charges half outside its peak hours. A run that
   repeats one action 25 times with the same result is stopped.
 - **Change course.** Type a new instruction under the activity log whenever you like. It interrupts what the AI is
@@ -105,6 +105,7 @@ These are enforced in code (`quoll/guard.py`, `quoll/ai/tools.py`), not just ask
   in English, so an oddly named button can get past it. Use a test account.
 - Cookies, tokens and passwords are masked before traffic goes to the model. This catches common formats, not every
   possible one. The rest of the in-scope traffic does go to your AI provider. Use a local model if it must not.
+  MartLLM passes requests on to independent sellers, who may be able to read them.
 
 ## Using another browser or a phone
 

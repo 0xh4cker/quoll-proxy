@@ -164,6 +164,7 @@ td:first-child{border-radius:7px 0 0 7px}td:last-child{border-radius:0 7px 7px 0
 .opt{display:flex;gap:10px;font-weight:400;font-size:15px;margin-bottom:12px;align-items:flex-start}
 .opt input{margin-top:3px}
 .opt small{display:block}
+.warn{margin:0;color:var(--straw);font-size:14px}
 .price{border:0;margin:0;padding:0;min-width:0}
 .price legend{font-weight:600;padding:0;margin-bottom:6px;font-size:14px}
 .price .line label{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;font-weight:400;font-size:13px}

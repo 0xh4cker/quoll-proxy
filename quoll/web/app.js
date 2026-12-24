@@ -448,6 +448,7 @@ function dock(list) {
 // ---------- setup ----------
 const PRESETS = [["DeepSeek", "https://api.deepseek.com", "deepseek-flash"], ["OpenAI", "https://api.openai.com/v1", ""], ["Claude", "https://api.anthropic.com/v1", ""],
   ["Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", ""], ["OpenRouter", "https://openrouter.ai/api/v1", ""], ["Groq", "https://api.groq.com/openai/v1", ""],
+  ["MartLLM", "https://api.martllm.com/v1", "deepseek/deepseek-v4.1-flash"],
   ["Ollama", "http://localhost:11434/v1", ""], ["LM Studio", "http://localhost:1234/v1", ""]];
 const presets = () => fill($("presets"), PRESETS.map(([n, u, m]) => h("button", {type: "button", class: "quiet", "aria-pressed": $("pUrl").value === u,
   onclick: () => { $("pUrl").value = u; $("pModel").value = m; $("pKey").value = ""; fillPrice(); fill($("models")); keyHint(); presets(); note($("pNote"), m ? "" : "Paste your key, then load models."); }}, n)));
@@ -457,7 +458,9 @@ const priceBoxes = ["prIn", "prHit", "prOut"];
 function fillPrice() {
   const own = sameModel() && S.provider.own_price, known = sameModel() && S.provider.list_price;
   priceBoxes.forEach((b, i) => { $(b).value = own ? own[i] : ""; $(b).placeholder = known ? known[i] : ""; });
-  $("prNote").textContent = !known ? "Only needed to show what the AI costs. Your provider lists it." : known[0] ? "Leave empty to use DeepSeek's list price, which is half of this outside peak hours." : "Leave empty for a model on this computer, which is free.";
+  const mart = $("pUrl").value.includes("//api.martllm.com");
+  $("martNote").hidden = !mart;
+  $("prNote").textContent = mart ? "Leave empty. MartLLM says what each step cost." : !known ? "Only needed to show what the AI costs. Your provider lists it." : known[0] ? "Leave empty to use DeepSeek's list price, which is half of this outside peak hours." : "Leave empty for a model on this computer, which is free.";
 }
 function readPrice() {
   const v = priceBoxes.map(b => $(b).value.trim());

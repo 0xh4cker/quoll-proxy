@@ -125,6 +125,7 @@
           <div class="line wrap" id="presets"></div>
           <form id="provForm" class="stack">
             <label>Base URL<input id="pUrl" class="mono" spellcheck="false" required></label>
+            <p id="martNote" class="warn" hidden>MartLLM passes each request to independent sellers, who may be able to read it. Keep “Hide cookies, tokens and passwords” on, and turn on “Verified providers only” for your key at MartLLM. Don't use it for work that has to stay confidential.</p>
             <label>API key<input id="pKey" type="password" autocomplete="off"></label>
             <label>Model<div class="line"><input id="pModel" class="mono" list="models" spellcheck="false" required><datalist id="models"></datalist><button type="button" class="quiet" id="pList">Load models</button></div></label>
             <label class="opt"><input type="checkbox" data-set="remember_key"><span>Remember the key on this computer<small>Saved as plain text in your Quoll folder, readable only by your account.</small></span></label>

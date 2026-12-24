@@ -307,7 +307,7 @@ class Engine:
             raise GuardError("The AI is already working. Stop it first.")
         if not self.interceptor.scope:
             raise GuardError("Add your target to the scope first.")
-        if self.settings["budget"] and self.provider.price() is None:
+        if self.settings["budget"] and self.provider.price() is None and not self.provider.reports_cost:
             raise GuardError("You set a spending limit, but Quoll doesn't know what this model costs. "
                              "Enter its price in Setup, or clear the limit.")
         kind = mode
