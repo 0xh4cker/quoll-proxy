@@ -1,0 +1,103 @@
+"""
+Runs that go on for a long time: no step limit, long conversations, outages, loops and memory.
+Uses a scripted model and no browser.   python tests/test_long.py
+"""
+import asyncio, json, os, sys, tempfile, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from quoll.ai import agent as agent_module
+from quoll.engine import Engine
+from quoll.history import History
+from quoll.models import Flow, Request, Response
+
+results, seen, bad = [], [], []
+def check(name, ok, detail=""):
+    results.append(bool(ok)); print("PASS" if ok else "FAIL", name, "" if ok else str(detail)[:600], flush=True)
+
+class Model(BaseHTTPRequestHandler):
+    play = None          # (number of the request, messages) -> text, (tool, arguments) or an int for an HTTP error
+    window = 10**9       # characters this model can read
+    def log_message(self, *a): pass
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers["Content-Length"])).decode(); msgs = json.loads(raw)["messages"]
+        seen.append(msgs); waiting = []
+        for m in msgs:
+            if m["role"] == "tool":
+                if not waiting or waiting.pop(0) != m["tool_call_id"]: bad.append("stray tool result")
+            elif waiting: bad.append("unanswered tool call"); waiting = []
+            if m["role"] == "assistant": waiting = [c["id"] for c in m.get("tool_calls", [])]
+        size = len(json.dumps(msgs, ensure_ascii=False))
+        step = 400 if size > Model.window else Model.play(len(seen), msgs)
+        if isinstance(step, int):
+            out = {"error": {"message": "This model's maximum context length is 9 tokens. Please reduce the length." if step == 400 else "busy"}}; code = step
+        else:
+            code, msg = 200, {"role": "assistant", "content": step if isinstance(step, str) else None}
+            if not isinstance(step, str): msg["tool_calls"] = [{"id": f"c{len(seen)}", "type": "function", "function": {"name": step[0], "arguments": json.dumps(step[1])}}]
+            out = {"choices": [{"message": msg}], "usage": {"total_tokens": 10}}
+        b = json.dumps(out).encode(); self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+
+FINISH = ("finish_goal", {"outcome": "partly", "summary": "All done"})
+look = lambda n: ("list_flows", {"contains": f"area-{n}"})
+def flow(i, size=0, notes=""):
+    f = Flow(request=Request(method="GET", scheme="http", host="127.0.0.1", port=80, path=f"/{i}", headers=[], body=b""))
+    f.response = Response(status_code=200, reason="OK", headers=[], body=b"x" * size); f.state, f.notes = "completed", notes; return f
+
+async def main():
+    s = ThreadingHTTPServer(("127.0.0.1", 0), Model); threading.Thread(target=s.serve_forever, daemon=True).start()
+    e = Engine(proxy_port=0, data_dir=tempfile.mkdtemp()); e.set_scope(["127.0.0.1"])
+    e.provider.base_url, e.provider.model = f"http://127.0.0.1:{s.server_address[1]}", "demo-model"
+    log = lambda: list(e.logs["explore"])
+    async def run(goal, play, timeout=25):
+        seen.clear(); Model.play = staticmethod(play); await e.start_run("explore", f"Goal: {goal}", goal=goal)
+        if timeout: await asyncio.wait_for(asyncio.shield(e.task), timeout)
+
+    await run("Go on", lambda n, m: look(n) if n <= 600 else FINISH)
+    r = e.status()["run"]
+    check("a run goes far past the old 200 steps", len(seen) == 601 and log()[-1].get("outcome") == "partly", (len(seen), log()[-1]))
+    check("steps, time and tokens are counted", r["steps"] == 601 and r["tokens"] == 6010 and r["seconds"] >= 0, r)
+
+    agent_module.ROOM = 40_000
+    notes = lambda m: "conversation is getting too long" in m[-1]["content"]
+    await run("FIND-THE-GOAL", lambda n, m: f"NOTES-{n} covered so far" if notes(m) else ("update_plan", {"steps": [{"text": "PLANNED-STEP", "status": "doing"}]}) if n == 1 else look("y" * 900 + str(n)) if n <= 250 else FINISH)
+    sizes = [len(json.dumps(m)) for m in seen]; folded = sum(notes(m) for m in seen); final = json.dumps(seen[-1])
+    check("a long conversation is replaced by notes, again and again", folded >= 3 and max(sizes) < 60_000, (folded, max(sizes)))
+    check("the goal, plan and newest notes survive", all(x in final for x in ("FIND-THE-GOAL", "PLANNED-STEP", "NOTES-")) and log()[-1]["type"] == "final", final[:900])
+    task = asyncio.create_task(run("Keep going", lambda n, m: f"NOTES-{n}" if notes(m) else (time.sleep(.004), look("z" * 900 + str(n)))[1] if n <= 220 else FINISH))
+    await asyncio.sleep(.25); await e.say("explore", "SKIP-BILLING please"); await task
+    check("instructions given on the way survive too", "SKIP-BILLING" in json.dumps(seen[-1][1]) and sum(notes(m) for m in seen) >= 2, seen[-1][1])
+    agent_module.ROOM = 240_000
+
+    Model.window = 60_000
+    await run("Small model", lambda n, m: look("w" * 900 + str(n)) if n <= 150 else FINISH); Model.window = 10**9
+    check("a model with less room than expected is handled", log()[-1].get("outcome") == "partly" and "Small model" in json.dumps(seen[-1]), log()[-1])
+
+    waits = []
+    async def quick(self, seconds): waits.append(seconds); await asyncio.sleep(0)
+    real, agent_module.Agent._wait = agent_module.Agent._wait, quick
+    await run("Survive", lambda n, m: look(n) if n <= 3 else 503 if n <= 15 else FINISH)
+    check("an outage is waited out", log()[-1].get("outcome") == "partly" and waits[:3] == [5, 10, 20] and waits[-1] == 300 and len(waits) == 12, (waits, log()[-1]))
+    await run("Bad key", lambda n, m: look(n) if n <= 3 else 401); check("a rejected key still stops the run", log()[-1]["type"] == "error" and len(seen) == 4, log()[-1])
+    await run("Wrong from the start", lambda n, m: 503); check("a provider that never worked is reported at once", log()[-1]["type"] == "error" and len(seen) == 1)
+    agent_module.Agent._wait = real
+    await run("Interrupt the wait", lambda n, m: look(n) if n == 1 else 503 if n == 2 else FINISH, timeout=0)
+    while len(seen) < 2: await asyncio.sleep(.01)
+    await asyncio.sleep(.1); t = time.monotonic(); await e.say("explore", "try now"); await e.task
+    check("an instruction ends the wait early", time.monotonic() - t < 2 and log()[-1].get("outcome") == "partly")
+    await run("Stop the wait", lambda n, m: look(n) if n == 1 else 503, timeout=0)
+    while len(seen) < 2: await asyncio.sleep(.01)
+    await asyncio.sleep(.1); t = time.monotonic(); await e.stop_run(); check("Stop works during the wait", not e.running and time.monotonic() - t < 1)
+
+    await run("Loop", lambda n, m: look("same")); final = log()[-1]
+    check("an AI stuck on one action is warned, then stopped", len(seen) == 25 and "kept repeating" in final["text"] and "Try something else" in json.dumps(seen[-1]), (len(seen), final))
+    check("every conversation stayed valid for the provider", not bad, bad[:3])
+
+    h = History(max_flows=100, max_bytes=10_000)
+    first = flow(0, 500, notes="finding"); h.record(first); await h.notify(first)
+    for i in range(1, 200):
+        f = flow(i, 500); h.record(f); await h.notify(f)
+    kept = h.list(limit=999)
+    check("old traffic makes way, the newest and noted requests stay", h.get(first.id) and h.get(f.id) and h._bytes <= 10_000 and len(kept) == len(h._by_id) == len(h._flows) and h._bytes == sum(x["length"] for x in kept), (h._bytes, len(kept)))
+    print(f"\n{sum(results)}/{len(results)} passed"); return all(results)
+
+sys.exit(0 if asyncio.run(main()) else 1)

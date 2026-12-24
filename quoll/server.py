@@ -17,6 +17,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .ai.agent import Talk
 from .ai.providers import LLMClient, ProviderError
 from .engine import Engine
 from .guard import GuardError
@@ -66,7 +67,6 @@ class Rule(BaseModel):
 class Run(BaseModel):
     mode: Literal["explore", "operate"]
     message: str
-    max_steps: int = 40
     goal: str = ""
 
 class Say(BaseModel):
@@ -218,7 +218,7 @@ def create_app(engine: Engine, ui_host: str, ui_port: int) -> FastAPI:
 
     @app.post("/api/ai/start")
     async def ai_start(b: Run):
-        await engine.start_run(b.mode, b.message, b.max_steps, b.goal)
+        await engine.start_run(b.mode, b.message, goal=b.goal)
         return engine.status()
 
     @app.post("/api/ai/say")
@@ -235,7 +235,7 @@ def create_app(engine: Engine, ui_host: str, ui_port: int) -> FastAPI:
     async def ai_reset():
         if engine.running and engine.run_mode == "operate":
             await engine.stop_run()
-        engine.chat = []
+        engine.chat = Talk()
         engine.logs["operate"].clear()
         return {}
 

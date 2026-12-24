@@ -83,12 +83,15 @@ function applyRun(r) {
   $("bGo").disabled = op; $("bStop").hidden = !ex; $("bNew").hidden = ex;
   $("runTitle").textContent = r.paused ? "Paused" : ex ? "Working" : "Finished";
   $("runGoal").textContent = r.goal || "Exploring the whole app";
-  drawPlan(r.plan); $("plan").classList.toggle("over", !ex);
+  drawMeta(r); drawPlan(r.plan); $("plan").classList.toggle("over", !ex);
   $("sayForm").hidden = !(ex || r.can_continue); $("sayGo").disabled = op;
   $("sayText").placeholder = ex ? "Change course at any time: “Skip billing, look at the team page”" : "Carry on with another instruction";
   $("askGo").textContent = op ? "Send" : "Ask"; $("askStop").hidden = !op; $("askGo").disabled = ex;
   drawWho();
 }
+const short = n => n < 1000 ? n : n < 1e6 ? (n / 1000).toFixed(n < 1e4 ? 1 : 0) + "k" : (n / 1e6).toFixed(1) + "M";
+const span = s => s < 60 ? s + " s" : s < 3600 ? Math.floor(s / 60) + " min" : s < 86400 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : `${Math.floor(s / 86400)} d ${Math.floor(s % 86400 / 3600)} h`;
+const drawMeta = r => $("runMeta").textContent = [`${r.steps} step${r.steps === 1 ? "" : "s"}`, span(r.seconds || 0), r.tokens && `${short(r.tokens)} tokens`].filter(Boolean).join(", ");
 const drawPlan = steps => fill($("plan"), steps.map(s => h("li", {class: s.status, title: s.status}, s.text)));
 $("bNew").onclick = () => { formOpen = true; applyRun(S.run); $("bUrl").focus(); };
 
@@ -248,6 +251,7 @@ function md(text) {
 function logEvent(ev) {
   const box = ev.mode === "explore" ? $("logExplore") : $("logOperate");
   const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  if (ev.type === "step" && ev.steps) drawMeta(ev);
   if (ev.type === "step" || ev.name === "update_plan" || ev.name === "finish_goal") return;   // shown as the plan and the outcome
   if (ev.type === "start") fill(box);
   else if (ev.type === "user") { box.querySelector(".blank")?.remove(); box.append(h("div", {class: "user"}, ev.text)); }
@@ -258,6 +262,7 @@ function logEvent(ev) {
   else if (ev.type === "final") box.append(h("div", {class: "final"}, ev.outcome ? h("h2", {class: "outcome " + ev.outcome}, OUTCOME[ev.outcome]) : null, md(ev.text),
     ev.evidence?.length ? h("div", {class: "line wrap"}, "Evidence", ev.evidence.map(id => h("button", {type: "button", class: "quiet small", onclick: () => { show("traffic"); open_(id); }}, "#" + id))) : null));
   else { box.querySelectorAll(".act.busy").forEach(a => a.className = "act"); box.append(h("div", {class: ev.type === "error" ? "err" : ""}, ev.text)); }
+  while (box.childElementCount > 1000) box.firstElementChild.remove();   // runs can last for days
   if (stick) box.scrollTop = box.scrollHeight;
 }
 function askBlank() { fill($("logOperate"), h("div", {class: "blank"}, h("h2", {}, "Ask about the traffic you captured"), h("p", {}, "The AI can read in-scope requests, replay them with changes, hold traffic and use the browser. Mention a request by its number."))); }
@@ -271,7 +276,7 @@ async function startBrowse() {
   if (!inScope(host)) return note($("bNote"), h("b", {}, host), " isn't in your scope yet. Only add it if you have permission to test it. ",
     h("button", {type: "button", class: "quiet", onclick: guard(async () => { applyStatus(await api("scope", {globs: [...S.scope, host]})); await startBrowse(); })}, "I have permission, add it and start"));
   fill($("bNote"));
-  applyStatus(await api("ai/start", {mode: "explore", max_steps: +$("bSteps").value || 40, goal,
+  applyStatus(await api("ai/start", {mode: "explore", goal,
     message: goal ? `Goal: ${goal}\nStart address: ${full}` : `Browse this app: ${full}\nCover the whole app.`}));
 }
 $("browseForm").onsubmit = guard(async () => { try { await startBrowse(); } catch (e) { throw e instanceof TypeError ? new Error("That address doesn't look right.") : e; } });
@@ -424,7 +429,7 @@ function connect() {
   const ws = new WebSocket(`ws://${location.host}/ws?token=${TOKEN}`);
   ws.onmessage = e => {
     const {event, data} = JSON.parse(e.data);
-    if (event === "flow") { flows.set(data.flow.id, data.flow); touch(); }
+    if (event === "flow") { flows.set(data.flow.id, data.flow); if (flows.size > 50000) flows.delete(flows.keys().next().value); touch(); }
     else if (event === "status") applyStatus(data);
     else if (event === "browser") { if (S) { S.browser = data; applyBrowser(data); } }
     else if (event === "shot") { $("shot").src = "data:image/jpeg;base64," + data.image; page.hidden = false; $("blank").hidden = true; setIf($("liveUrl"), data.url === "about:blank" ? "" : data.url); }

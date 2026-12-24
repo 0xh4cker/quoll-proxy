@@ -177,6 +177,7 @@ async def main():
         check("clicking the live page takes over", e.paused and await pg.inner_text("#runTitle") == "Paused"); await shot("control-3-paused")
         box = await live.locator("input[name=item]").bounding_box(); await pg.mouse.click(*await spot(box["x"] + 20, box["y"] + 10)); await pg.keyboard.type("anchor"); m = len(hits); await pg.keyboard.press("Enter")
         check("the user can send a form by hand while the AI waits", await until(lambda: ("POST", "", "item=anchor") in hits[m:]) and e.paused)
+        check("the window counts the steps", "step" in await pg.inner_text("#runMeta"), await pg.inner_text("#runMeta"))
         await pg.click("#whoBtn"); await until(lambda: len(seen) >= n + 7); check("handing back resumes the AI", not e.paused and e.running)
         await pg.fill("#sayText", "I added the order myself. Just find the API."); await pg.press("#sayText", "Enter")
         await pg.wait_for_selector("#logExplore .outcome.reached"); await shot("control-4-done")

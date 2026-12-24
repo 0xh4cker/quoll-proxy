@@ -59,12 +59,13 @@
           <form id="browseForm" class="stack">
             <label>Start address<input id="bUrl" placeholder="https://app.example.com" autocomplete="off" spellcheck="false" required></label>
             <label>Goal <small>(leave empty to explore the whole app)</small><textarea id="bGoal" rows="3" maxlength="2000" placeholder="Create an order, then check whether another user's order can be opened by changing its id"></textarea></label>
-            <div class="line"><label class="inline">Up to <input id="bSteps" type="number" min="3" max="200" value="40"> steps</label>
+            <div class="line"><small>Runs until it's done or you stop it.</small>
               <span class="grow"></span><button class="main" id="bGo">Start browsing</button></div>
             <div id="bNote"></div>
           </form>
           <div class="runcard" id="runCard" hidden>
             <div class="line"><h2 id="runTitle"></h2><span class="grow"></span><button type="button" class="stop" id="bStop">Stop</button><button type="button" class="quiet" id="bNew">New run</button></div>
+            <p id="runMeta" class="note"></p>
             <p id="runGoal"></p>
             <ol id="plan" class="plan"></ol>
           </div>

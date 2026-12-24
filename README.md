@@ -34,6 +34,10 @@ sessions; delete the `browser` folder inside `~/.quoll-proxy` to clear it.
 
 - **Goal.** The AI shows its plan, ticks off the steps, and ends with *Goal reached*, *Partly reached* or *Blocked*,
   with links to the requests that show it. It judges the outcome itself, so check the evidence.
+- **No step limit.** A run lasts until the AI is done or you stop it, for days if need be. When the conversation gets
+  too long the AI sums up its work and carries on, and it waits when your provider or connection is down. Every step
+  is a paid request with most providers, so watch the step and token count and set a spending limit there. A run that
+  repeats one action 25 times with the same result is stopped.
 - **Change course.** Type a new instruction under the activity log whenever you like. It interrupts what the AI is
   doing, drops any question that was waiting, and the AI replans. After a run has ended it carries on from there.
 - **Take over.** Click the live page and the AI pauses. Click, type, scroll and drag as in any browser, then choose
@@ -80,7 +84,8 @@ Set its HTTP and HTTPS proxy to `127.0.0.1:8081` and trust the certificate from 
 
 - HTTP/2 (apps fall back to HTTP/1.1) and live event streams (SSE)
 - Recording WebSocket messages. They pass through, so apps keep working
-- Saving traffic between sessions
+- Saving traffic between sessions. Very long runs also let go of the oldest requests once their contents pass
+  1.5 GB, except those with a note
 - AI control inside iframes and shadow DOM
 - Uploading files, copying text and right-click menus in the live page. Use the browser's own window for those
 - Quoll doesn't check the certificates of the sites it connects to
@@ -90,6 +95,7 @@ Set its HTTP and HTTPS proxy to `127.0.0.1:8081` and trust the certificate from 
     python tests/test_proxy.py
     python tests/test_ai.py
     python tests/test_control.py
+    python tests/test_long.py
 
 ## License
 

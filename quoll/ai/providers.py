@@ -7,6 +7,7 @@ The model must support tool calls to control Quoll.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 
 import httpx
@@ -35,13 +36,21 @@ class ProviderConfig:
 
 
 class ProviderError(Exception):
-    pass
+    """temporary: worth trying again later. too_long: the conversation doesn't fit the model."""
+    def __init__(self, text: str, temporary: bool = False, too_long: bool = False):
+        super().__init__(text)
+        self.temporary, self.too_long = temporary, too_long
+
+
+_TOO_LONG = re.compile(r"context.{0,20}(?:length|window|size|limit)|(?:prompt|input|request|messages?).{0,30}too (?:long|large)|"
+                       r"too many (?:input )?tokens|maximum.{0,30}tokens|reduce the length|token limit", re.I)
 
 
 class LLMClient:
     def __init__(self, config: ProviderConfig):
         self.config = config
         self._drop: set[str] = set()   # parameters this model has rejected
+        self.tokens = 0                # as counted by the provider
 
     def _headers(self) -> dict:
         h = {"Content-Type": "application/json"}
@@ -56,16 +65,19 @@ class LLMClient:
                 resp = await client.request(method, url, headers=self._headers(), json=payload)
         except httpx.HTTPError as exc:
             raise ProviderError(f"Couldn't reach {self.config.base_url} ({type(exc).__name__}). "
-                                "Check the address and your connection.") from exc
+                                "Check the address and your connection.", temporary=True) from exc
         if resp.status_code >= 400:
             hint = {401: "The API key was rejected. ", 402: "The account is out of credit. ",
                     404: "The address or model name wasn't found. ",
                     429: "The provider is limiting requests. Wait a moment. "}.get(resp.status_code, "")
-            raise ProviderError(f"{hint}Provider said {resp.status_code}: {resp.text[:400]}")
+            raise ProviderError(f"{hint}Provider said {resp.status_code}: {resp.text[:400]}",
+                                temporary=resp.status_code in (408, 409, 425, 429) or resp.status_code >= 500,
+                                too_long=resp.status_code == 413 or
+                                resp.status_code == 400 and bool(_TOO_LONG.search(resp.text)))
         try:
             return resp.json()
         except json.JSONDecodeError as exc:
-            raise ProviderError("The address answered, but not with JSON. Is the base URL right?") from exc
+            raise ProviderError("The address answered, but not with JSON. Is the base URL right?", temporary=True) from exc
 
     async def models(self) -> list[str]:
         data = await self._call("GET", "/models")
@@ -94,7 +106,9 @@ class LLMClient:
         try:
             msg = data["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as exc:
-            raise ProviderError(f"Unexpected answer from the provider: {json.dumps(data)[:300]}") from exc
+            raise ProviderError(f"Unexpected answer from the provider: {json.dumps(data)[:300]}", temporary=True) from exc
+        used = data.get("usage") or {}
+        self.tokens += int(used.get("total_tokens") or 0)
         return {k: v for k, v in msg.items() if v is not None or k == "content"}
 
     async def ping(self) -> str:

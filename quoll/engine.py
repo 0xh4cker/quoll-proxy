@@ -4,13 +4,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 import traceback
 from collections import deque
 from contextlib import aclosing
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .ai.agent import Agent
+from .ai.agent import Agent, Talk
 from .ai.providers import ProviderConfig
 from .ai.tools import Dispatcher
 from .browser import BrowserSession
@@ -69,7 +70,7 @@ class Engine:
         self.browse: dict | None = None    # the latest auto-browse: its goal and conversation
         self.plan: list[dict] = []
         self.logs = {"explore": deque(maxlen=500), "operate": deque(maxlen=500)}
-        self.chat: list[dict] = []     # the "Ask AI" conversation as the model sees it
+        self.chat = Talk()             # the "Ask AI" conversation as the model sees it
 
         self.history.add_listener(self.emit)
         self.interceptor.add_listener(self.emit)
@@ -167,13 +168,13 @@ class Engine:
     def running(self) -> bool:
         return self.task is not None and not self.task.done()
 
-    async def start_run(self, mode: str, message: str, max_steps: int, goal: str = "", follow_up: bool = False):
-        """mode is the panel: "explore" (Auto-browse) or "operate" (Ask AI)."""
+    async def start_run(self, mode: str, message: str, max_steps: int | None = None, goal: str = "",
+                        follow_up: bool = False):
+        """mode is the panel: "explore" (Auto-browse) or "operate" (Ask AI). It runs until it is done."""
         if self.running:
             raise GuardError("The AI is already working. Stop it first.")
         if not self.interceptor.scope:
             raise GuardError("Add your target to the scope first.")
-        max_steps = max(1, min(max_steps, 200))
         kind = mode
         if mode == "operate":
             messages = self.chat
@@ -181,12 +182,15 @@ class Engine:
             kind, messages = self.browse["kind"], self.browse["messages"]
         else:
             goal = goal.strip()[:2000]
-            kind, messages = ("goal" if goal else "explore"), []
-            self.browse = {"kind": kind, "goal": goal, "messages": messages, "max_steps": max_steps}
+            kind, messages = ("goal" if goal else "explore"), Talk()
+            self.browse = {"kind": kind, "goal": goal, "messages": messages, "max_steps": max_steps,
+                           "steps": 0, "tokens": 0, "seconds": 0.0}
             self.plan = []
             self.logs["explore"].clear()
             await self._log(mode, {"type": "start", "goal": goal})
-        self.agent = Agent(self.dispatcher, self.provider, kind, max_steps, messages)
+        self.agent = Agent(self.dispatcher, self.provider, kind, messages, max_steps)
+        self._since = time.monotonic()
+        self._tokens = 0
         self.run_mode = mode
         self.task = asyncio.create_task(self._run(self.agent, mode, message, mode == "operate" or follow_up))
         await self.emit("status", self.status())
@@ -195,7 +199,8 @@ class Engine:
         b = self.browse or {}
         return {"active": self.running, "mode": self.run_mode, "paused": self.paused,
                 "your_turn": self.user_may_drive(),
-                "goal": b.get("goal", ""), "plan": self.plan, "can_continue": bool(b)}
+                "goal": b.get("goal", ""), "plan": self.plan, "steps": b.get("steps", 0), "tokens": b.get("tokens", 0),
+                "seconds": round(b.get("seconds", 0)), "can_continue": bool(b)}
 
     # --- the user stepping in ----------------------------------------------
     @property
@@ -212,14 +217,14 @@ class Engine:
         if not self.running:
             if mode == "explore" and not self.browse:
                 raise GuardError("Start an auto-browse first.")
-            steps = self.browse["max_steps"] if mode == "explore" else 40
+            steps = self.browse["max_steps"] if mode == "explore" else None
             return await self.start_run(mode, message, steps, follow_up=True)
         if mode != self.run_mode:
             raise GuardError("The AI is working in the other panel. Stop it first.")
         was_paused = self.paused
         if was_paused:
             self._handed_back()
-        self.agent.tell("New instruction from the user. It replaces earlier ones where they conflict:\n" + message)
+        self.agent.tell("New instruction from the user. It replaces earlier ones where they conflict:\n" + message, ask=True)
         if was_paused:
             self.agent.resume()
         self.approvals.withdraw("not done, because the user gave a new instruction")
@@ -262,8 +267,19 @@ class Engine:
             await self._log(self.run_mode, {"type": "note", "text": "You handed the browser back."})
             await self.emit("status", self.status())
 
+    def _count(self, tokens: int):
+        """Add what this run used since the last look to the totals."""
+        now = time.monotonic()
+        self.browse["tokens"] += tokens - self._tokens
+        self.browse["seconds"] += now - self._since
+        self._tokens, self._since = tokens, now
+
     async def _log(self, mode: str, event: dict):
         event["mode"] = mode
+        if event["type"] == "step" and mode == "explore" and self.browse:
+            self.browse["steps"] += 1
+            self._count(event["tokens"])
+            event.update({k: self.browse[k] for k in ("steps", "tokens")}, seconds=round(self.browse["seconds"]))
         if event["type"] == "call" and "ref" in event["args"]:
             event["label"] = self.browser.labels.get(event["args"]["ref"], "")
         if event["type"] != "step":
@@ -284,6 +300,8 @@ class Engine:
             await self._log(mode, {"type": "error", "text": f"{type(exc).__name__}: {exc}"})
         finally:
             self.browser.ai_driving = False
+            if mode == "explore":
+                self._count(agent.client.tokens)
             self.task = None
             await self.emit("status", self.status())
 
