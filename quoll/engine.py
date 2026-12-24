@@ -69,7 +69,8 @@ class Engine:
         self.browser = BrowserSession(self, self.dir / "browser")
         self.browser_proxy = QuollProxy(
             self.history, self.interceptor, self.certs, "127.0.0.1", 0, source="browser",
-            nav_guard=lambda host: not self.browser.ai_driving or self.interceptor.ai_allowed(host))
+            nav_guard=self._may_navigate)
+        self._not_in_scope: dict[str, str] = {}      # hosts not to ask about again, and why
         self.repeater = Repeater(self.proxy, self.history)
         self.approvals = Approvals(self.emit)
         self.provider = ProviderConfig()
@@ -269,9 +270,36 @@ class Engine:
         }
 
     # --- rules the AI layer relies on --------------------------------------
-    def require_scope(self, host: str):
-        if not self.interceptor.ai_allowed(host):
-            raise GuardError(f"{host or 'this page'} is outside the scope the user set")
+    def _may_navigate(self, req) -> bool:
+        if not self.browser.ai_driving or self.interceptor.ai_allowed(req.host):
+            return True
+        if not req.path.startswith("/favicon.ico"):
+            self.browser.stopped_at = (req.host, req.url, req.method)
+        return False
+
+    async def require_scope(self, host: str, what: str = ""):
+        """Outside the scope, the user decides: yes adds the host. Nothing is sent there before that."""
+        if self.interceptor.ai_allowed(host.replace("*", "any")):
+            return
+        if not host:
+            raise GuardError("this page is outside the scope the user set")
+        if host in self._not_in_scope:
+            raise GuardError(self._not_in_scope[host])
+        try:
+            glob = clean_glob(host)
+        except ValueError as exc:
+            raise GuardError(f"{host} can't be in scope: {exc}") from exc
+        yes = await self.approvals.ask("scope", f"Is {glob} in your scope?", what[:300])
+        if yes:
+            refused = dict(self._not_in_scope)
+            self.set_scope([*self.interceptor.scope, glob])
+            self._not_in_scope.update(refused)
+            await self._log(self.run_mode or "operate", {"type": "note", "text": f"You added {glob} to the scope."})
+            await self.emit("status", self.status())
+            return
+        self._not_in_scope[host] = (f"the user said {host} is not in scope. Leave it alone" if yes is False else
+                                    f"{host} is not in the scope, and the user didn't answer whether it should be. Go on without it for now")
+        raise GuardError(self._not_in_scope[host])
 
     async def confirm(self, kind: str, title: str, detail: str = ""):
         if kind == "write" and not self.settings["ask_writes"]:
@@ -293,6 +321,7 @@ class Engine:
 
     def set_scope(self, globs: list[str]):
         self.interceptor.scope = list(dict.fromkeys(clean_glob(g) for g in globs if g.strip()))
+        self._not_in_scope.clear()      # the user is changing their mind
         self.save()
 
     # --- AI runs: one at a time, always stoppable --------------------------
@@ -332,6 +361,8 @@ class Engine:
             if mode == "operate" or follow_up:
                 self.agent.tell("Quoll was closed and opened again since the last message. Its browser starts fresh: no page "
                                 "is open, old element numbers are no longer valid, and you may be signed out.")
+        if not follow_up:
+            self._not_in_scope.clear()
         self._run_changed = True
         self.task = asyncio.create_task(self._run(self.agent, mode, message, mode == "operate" or follow_up))
         await self.emit("status", self.status())
@@ -353,6 +384,7 @@ class Engine:
         message = message.strip()[:8000]
         if not message:
             raise GuardError("Write an instruction first.")
+        self._not_in_scope = {h: why for h, why in self._not_in_scope.items() if "didn't answer" not in why}      # the user is back
         if self.running and self.agent.closed:      # it is writing its last line
             await asyncio.wait([self.task], timeout=5)
         if not self.running:

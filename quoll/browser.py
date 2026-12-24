@@ -94,6 +94,7 @@ class BrowserSession:
         self.last_shot: dict | None = None
         self._input = asyncio.Lock()       # the user's own clicks and keys, in order
         self._poke = asyncio.Event()       # take the next picture now
+        self.stopped_at = None             # (host, address, method) of a page the AI wasn't allowed to reach
         self._framed = 0.0                 # when the live video last moved
 
     @property
@@ -344,9 +345,18 @@ class BrowserSession:
 
     async def observe(self) -> dict:
         page = self._need_page()
-        host = urlsplit(page.url).hostname   # going back can land where the user had been
-        if host:
-            self.engine.require_scope(host)
+        for _ in range(6):      # a redirect can lead from one new host to the next
+            host = urlsplit(page.url).hostname      # going back can land where the user had been
+            if not host or self.engine.interceptor.ai_allowed(host):
+                break
+            stop, self.stopped_at = self.stopped_at, None
+            await self.engine.require_scope(host, f"The AI's browser was sent to {page.url}")
+            if not stop or stop[0] != host:
+                break      # the page was there already
+            if stop[2] != "GET":
+                raise GuardError(f"the user just added {host} to the scope, but what was sent there was stopped. Go back and do it again")
+            await page.goto(stop[1], wait_until="domcontentloaded", timeout=45000)
+            await self._settle()
         for attempt in range(3):  # a page can navigate while we read it
             try:
                 data = await page.evaluate(_OBSERVE_JS)
@@ -392,7 +402,7 @@ class BrowserSession:
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https"):
             raise GuardError("only http and https addresses can be opened")
-        self.engine.require_scope(parts.hostname or "")
+        await self.engine.require_scope(parts.hostname or "", f"The AI wants to open {url}")
         if is_destructive(parts.path, parts.query):
             await self.engine.confirm("destructive", f"Open {url}", "The address looks like it changes or ends something.")
         await page.goto(url, wait_until="domcontentloaded", timeout=45000)
@@ -424,7 +434,7 @@ class BrowserSession:
     async def click(self, ref: int) -> dict:
         loc, info = await self._element(ref)
         if info["href"].startswith(("http:", "https:")):
-            self.engine.require_scope(urlsplit(info["href"]).hostname or "")
+            await self.engine.require_scope(urlsplit(info["href"]).hostname or "", f"The AI wants to follow a link to {info['href']}")
         what = f"Click “{info['label'] or info['name'] or 'element'}”"
         if info["submits"]:
             await self._check_submit(info, what)
@@ -466,5 +476,5 @@ class BrowserSession:
         if not ok:
             raise GuardError("the user skipped logging in. Continue without an account.")
         host = urlsplit(self._need_page().url).hostname or ""
-        self.engine.require_scope(host)
+        await self.engine.require_scope(host, "This page is open after logging in.")
         return await self.observe()

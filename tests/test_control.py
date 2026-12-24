@@ -28,6 +28,9 @@ class App(BaseHTTPRequestHandler):
         if self.path.startswith("/api/orders"): self.out('[{"id":1042}]', "application/json")
         elif self.path == "/orders": self.out(NAV + "<h1>Orders</h1><form method=post action=/orders><input name=item placeholder='Item name'><button>Add order</button></form><script>fetch('/api/orders?page=1')</script>")
         elif self.path.startswith("/moving"): self.out(NAV + "<h1 id=n>0</h1><script>let i=0;(function f(){n.textContent=++i;requestAnimationFrame(f)})()</script>")
+        elif self.path == "/leave": self.send_response(302); self.send_header("Location", f"http://localhost:{self.server.server_address[1]}/other"); self.send_header("Content-Length", "0"); self.end_headers()
+        elif self.path == "/other": self.out("<title>Other</title><h1>PARTNER-PAGE</h1>")
+        elif self.path == "/form": self.out(NAV + f"<form method=post action='http://localhost:{self.server.server_address[1]}/join'><input name=q placeholder=Mail><button>Join us</button></form><script>fetch('http://localhost:{self.server.server_address[1]}/api/used').catch(()=>0)</script>")
         elif self.path == "/secret": self.out(NAV + "<h1>OFFSCOPE-PAGE</h1>")
         elif self.path == "/pad": self.out(NAV + """<div style='height:1800px'><h1>Pad</h1>
             <input id=t style='position:absolute;left:100px;top:200px;width:300px;height:30px'>
@@ -149,7 +152,8 @@ async def main():
     check("taking over pauses the AI", e.paused and e.user_may_drive() and len(seen) == n)
     await e.browser.user_nav("goto", f"http://localhost:{app}/secret"); await e.browser.page.wait_for_selector("h1")
     check("the user may leave the scope by hand", "OFFSCOPE" in await e.browser.page.inner_text("h1"))
-    await e.hand_back(); await done()
+    await e.hand_back(); await until(lambda: e.approvals.waiting); asked = e.approvals.pending()[0]; e.approvals.answer(asked["id"], False); await done()
+    check("reading it needs the user's word that it is in scope", asked["kind"] == "scope" and asked["title"] == "Is localhost in your scope?" and e.interceptor.scope == ["127.0.0.1"], asked)
     check("the AI is told, and can't read the page that was left open", "handed it back" in json.dumps(seen[n]) and "a page outside the scope" in json.dumps(seen[n]) and not any("OFFSCOPE" in json.dumps(m) or "/secret" in json.dumps(m) for m in seen))
     await begin("Pause", ("open_page", {"url": base + "/orders"}), "SLOW"); n = len(seen); await until(lambda: len(seen) >= n + 2)
     await e.take_control(); await e.stop_run(); check("Stop works while paused", not e.running and not e.paused)
@@ -160,6 +164,35 @@ async def main():
     typed = await e.browser.page.input_value("input[name=item]"); e.approvals.answer(next(iter(e.approvals.waiting)), True); await done()
     check("login works by hand with the window hidden, unseen by the model", free and typed == "HANDTYPED" and "HANDTYPED" not in said(), typed)
     check("bad keys, input and addresses are refused", all([await refused(inp([{"type": "key", "key": "Enter+x"}])), await refused(inp([{"type": "eval"}])), await refused(e.browser.user_nav("goto", "file:///etc/passwd")), await refused(e.browser.user_nav("goto", "javascript:1"))]))
+
+    # --- leaving the scope: the user decides
+    far = f"http://localhost:{app}"; finish = ("finish_goal", {"checks": [{"requirement": "r", "proof": "p"}], "summary": "ok"})
+    hosts = lambda: [f["url"] for f in e.history.list(limit=99) if f["host"] == "localhost" and f["state"] == "completed"]
+    async def scoped(goal, answer, *steps):
+        """Run, and answer the first question about the scope. Returns it, and what had been sent there before the answer."""
+        e.set_scope(["127.0.0.1"]); e.history.clear(); await begin(goal, *steps); await until(lambda: e.approvals.waiting); q = e.approvals.pending()[0]; before = hosts()
+        if answer is not None: e.approvals.answer(q["id"], answer); await done()
+        return q, before
+    q, before = await scoped("Address", True, ("open_page", {"url": far + "/other"}), finish)
+    check("a new host is asked about, not blocked", q["kind"] == "scope" and far + "/other" in q["detail"] and not before, (q, before))
+    check("yes adds it to the scope and the page opens", e.interceptor.scope == ["127.0.0.1", "localhost"] and "PARTNER-PAGE" in said() and any("added localhost" in x.get("text", "") for x in log()), (e.interceptor.scope, list(log())[-4:]))
+    q, before = await scoped("Redirect", True, ("open_page", {"url": base + "/leave"}), finish)
+    check("a redirect to a new host waits for the answer, then goes on", "/other" in q["detail"] and not before and "PARTNER-PAGE" in said(), (q, before, list(log())[-4:]))
+    q, before = await scoped("Request", True, ("send_request", {"method": "GET", "url": far + "/other"}), finish)
+    check("so does a direct request", not before and "PARTNER-PAGE" in said() and "GET " + far in q["detail"], q)
+    q, before = await scoped("No", False, ("open_page", {"url": far + "/other"}), ("send_request", {"method": "GET", "url": far + "/other"}), ("open_page", {"url": base + "/leave"}), finish)
+    check("no is remembered: it isn't asked again and nothing is sent", not hosts() and e.interceptor.scope == ["127.0.0.1"] and "PARTNER-PAGE" not in said() and said().count("the user said localhost is not in scope") >= 3, (hosts(), said()[-900:]))
+    q, _ = await scoped("Course", None, ("open_page", {"url": far + "/other"}), finish); await e.say("explore", "leave that one"); await done()
+    check("a new instruction replaces the question", not e.approvals.waiting and e.interceptor.scope == ["127.0.0.1"] and not hosts())
+    e.settings["ask_writes"] = False; e.set_scope(["127.0.0.1"]); e.history.clear(); hits.clear()
+    await begin("Form", ("open_page", {"url": base + "/form"}), ("list_flows", {}), ("read_page", {}), ref("Join us"), finish)
+    await until(lambda: e.approvals.waiting); early = [h for h in hits if h[0] == "POST"]; e.approvals.answer(e.approvals.pending()[0]["id"], True); await done(); e.settings["ask_writes"] = True
+    check("a form sent to a new host is stopped, and the AI is told to repeat it", not early and not [h for h in hits if h[0] == "POST"] and "do it again" in said(), (early, said()[-600:]))
+    check("the AI learns which other hosts the app uses, by name only", "aren't in scope: localhost" in said() and "/api/used" not in said(), said()[-1500:])
+    real = e.approvals.ask
+    async def nobody(kind, title, detail="", timeout=300): return await real(kind, title, detail, .1)
+    e.approvals.ask = nobody; e.set_scope(["127.0.0.1"]); e.history.clear(); await begin("Away", ("open_page", {"url": far + "/other"}), ("open_page", {"url": far + "/other"}), finish); await done(); del e.approvals.ask
+    check("without an answer it goes on without the host", said().count("didn't answer") == 2 and not hosts() and log()[-1].get("outcome") == "reached", said()[-600:]); e.set_scope(["127.0.0.1"])
 
     # --- the live picture
     shots, points = [], []
@@ -226,6 +259,9 @@ async def main():
         check("a direct request is shown on the left with its answer", "page=7" in await pg.inner_text("#direct b") and "1042" in await pg.inner_text("#direct pre")); await shot("control-7-direct")
         await e.say("explore", "go on"); await pg.wait_for_selector("#point:not([hidden])"); await asyncio.sleep(.3); await shot("control-8-point")
         check("the marker shows, and the panel makes way for the page", await pg.is_hidden("#direct") and await pg.get_attribute("#point", "data-what") == "Type"); await done()
+        SCRIPT[:] = [("open_page", {"url": f"http://localhost:{app}/other"}), flow_id]
+        await pg.fill("#sayText", "Look at the partner"); await pg.click("#sayGo"); await pg.wait_for_selector("#dock:not([hidden])"); await asyncio.sleep(.3); await shot("control-9-scope"); asked = await pg.inner_text("#dock")
+        await pg.click("#dock .main"); await done(); check("the window asks whether a new host is in scope", "Is localhost in your scope?" in asked and "The AI wants to:" not in asked and "localhost" in e.interceptor.scope and "PARTNER-PAGE" in said(), asked)
         await pg.click("#bNew"); check("a new run can be started", await pg.is_visible("#bGo"))
         await pg.set_viewport_size({"width": 1040, "height": 680}); await shot("control-5-small")
         check("no errors in the window", not errs, errs); await b.close()

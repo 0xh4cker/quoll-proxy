@@ -75,7 +75,8 @@ class Approvals:
     def pending(self) -> list[dict]:
         return [d for d, _ in self.waiting.values()]
 
-    async def ask(self, kind: str, title: str, detail: str = "", timeout: float = 300) -> bool:
+    async def ask(self, kind: str, title: str, detail: str = "", timeout: float = 300) -> bool | None:
+        """None: nobody answered."""
         aid = next(self._ids)
         item = {"id": aid, "kind": kind, "title": title, "detail": detail[:1500]}
         fut = asyncio.get_running_loop().create_future()
@@ -84,7 +85,7 @@ class Approvals:
         try:
             return await asyncio.wait_for(fut, timeout)
         except asyncio.TimeoutError:
-            return False
+            return None
         finally:
             self.waiting.pop(aid, None)
             await self._emit("approvals", {"pending": self.pending()})

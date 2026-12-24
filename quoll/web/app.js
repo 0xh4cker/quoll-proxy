@@ -439,9 +439,10 @@ function dock(list) {
   const a = list[0], d = $("dock");
   if (!a) { d.hidden = true; docked = 0; return; }
   if (docked === a.id) return; docked = a.id;
-  const login = a.kind === "login", ans = ok => guard(() => api("approvals/" + a.id, {ok}));
-  fill(d, h("h2", {}, login ? a.title : `The AI wants to: ${a.title}`), a.detail ? h("p", {}, a.detail) : null,
-    h("div", {class: "line"}, h("button", {class: "main", onclick: ans(true)}, login ? "Continue" : "Allow once"), h("button", {class: "quiet", onclick: ans(false)}, login ? "Skip login" : "Don't allow")));
+  const login = a.kind === "login", scope = a.kind === "scope", ans = ok => guard(() => api("approvals/" + a.id, {ok}));
+  fill(d, h("h2", {}, login || scope ? a.title : `The AI wants to: ${a.title}`), a.detail ? h("p", {}, a.detail) : null,
+    scope ? h("p", {class: "note"}, "Say yes only if you may test this host. It is then added to your scope, and the AI can use it from now on.") : null,
+    h("div", {class: "line"}, h("button", {class: "main", onclick: ans(true)}, login ? "Continue" : scope ? "Yes, add it to my scope" : "Allow once"), h("button", {class: "quiet", onclick: ans(false)}, login ? "Skip login" : scope ? "No, leave it alone" : "Don't allow")));
   d.hidden = false;
 }
 

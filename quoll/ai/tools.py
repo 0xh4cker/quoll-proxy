@@ -2,7 +2,7 @@
 Everything the AI can do, and the checks each action goes through.
 
 There is no shell, no file access and no tool for changing scope. Hosts outside
-the scope are invisible and unreachable from here, whatever the model asks for.
+the scope can't be reached or read from here until the user says they are in scope.
 """
 from __future__ import annotations
 
@@ -128,7 +128,7 @@ class Dispatcher:
         return flow_for_ai(flow, self.e.settings["redact"], **kw)
 
     async def _send(self, req: Request):
-        self.e.require_scope(req.host)
+        await self.e.require_scope(req.host, f"The AI wants to send {req.method} {req.url}")
         what = f"{req.method} {req.url}"
         body = req.body[:1200].decode("utf-8", "replace")
         if req.method == "DELETE" or is_destructive(urlsplit(req.url).path):
@@ -192,13 +192,13 @@ class Dispatcher:
         host = urlsplit(b.page.url).hostname if b.page else ""
         if not host:
             raise GuardError("no page is open yet. Use open_page.")
-        self.e.require_scope(host)
+        await self.e.require_scope(host, f"The AI wants to read the page that is open: {b.page.url}")
         return await b.observe()
 
     async def _on_page(self):
         """Actions need an in-scope page, not one the user left open elsewhere."""
         b = await self._browser()
-        self.e.require_scope((urlsplit(b.page.url).hostname if b.page else "") or "")
+        await self.e.require_scope((urlsplit(b.page.url).hostname if b.page else "") or "", "The AI wants to use the page that is open.")
         return b
 
     async def _t_click(self, a):
@@ -229,7 +229,17 @@ class Dispatcher:
         for r in rows:
             view = self._view(self.e.history.get(r["id"]), body_limit=0)
             out.append({**{k: r[k] for k in keep if r[k]}, "url": view["url"][:300]})
-        return {"flows": out}
+        return {"flows": out, "other_hosts": self._other_hosts()}
+
+    def _other_hosts(self) -> list[str]:
+        """Hosts outside the scope that in-scope pages talk to, such as the app's API. Names only."""
+        found: dict[str, int] = {}
+        for r in self.e.history.list(limit=400, source="browser", allow=lambda h: not self.e.interceptor.ai_allowed(h)):
+            req = self.e.history.get(r["id"]).request
+            by = urlsplit(req.header("origin") or req.header("referer") or "").hostname or ""
+            if self.e.interceptor.ai_allowed(by) and req.host not in self.e._not_in_scope:
+                found[req.host] = found.get(req.host, 0) + 1
+        return [f"{h} ({n})" for h, n in sorted(found.items(), key=lambda x: -x[1])[:8]]
 
     async def _t_get_flow(self, a):
         return {"flow": self._view(self._flow(a), start=max(0, int(a.get("start") or 0)), find=str(a.get("find") or "")[:200])}
@@ -299,7 +309,7 @@ class Dispatcher:
             glob = clean_glob(a["host"])
         except ValueError as exc:
             raise GuardError(str(exc)) from exc
-        self.e.require_scope(glob.replace("*", "any"))
+        await self.e.require_scope(glob, "The AI wants to add a match and replace rule for it.")
         await self.e.confirm("write", f"Add a rule to {glob}",
                              f"{a['part']}: replace /{a['pattern']}/ with “{a['replacement']}”")
         rule = MatchReplaceRule(name=str(a.get("name") or "Added by the AI"), part=a["part"], pattern=a["pattern"],

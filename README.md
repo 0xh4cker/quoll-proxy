@@ -73,7 +73,7 @@ sessions; delete the `browser` folder inside `~/.quoll-proxy` to clear it.
   saved one. A run only works while Quoll is open and the computer is awake.
 - **Take over.** Click the live page and the AI pauses. Click, type, scroll and drag as in any browser, then choose
   *Hand back to the AI*, or just send an instruction. While you have the page you can open any address, also outside
-  the scope; the AI still can't see those pages.
+  the scope. The AI can't see those pages unless you tell it they are in scope.
 - **See what it does.** The page is live video, with a marker where the AI clicks and types. Requests it sends without
   the page, which a browser never shows, appear in a panel over the page with their response.
 
@@ -100,9 +100,12 @@ sessions; delete the `browser` folder inside `~/.quoll-proxy` to clear it.
 
 These are enforced in code (`quoll/guard.py`, `quoll/ai/tools.py`), not just asked for in the prompt.
 
-- It can't see traffic from, open pages on, or send requests to hosts outside your scope. Redirects are caught too.
+- When it wants to go to a host outside your scope, Quoll asks you whether it is in scope. Nothing is sent there
+  before you say yes, which adds the host to your scope. Links, redirects and direct requests are all caught. If you
+  say no, or don't answer within five minutes, it goes on without that host. It can't see traffic from hosts outside
+  your scope, only the names of those your in-scope pages use.
   Pages it opens still load their own third-party files, as in any browser.
-- It can't change the scope. An empty scope means it can't do anything.
+- It can't change the scope by itself. An empty scope means it can't do anything.
 - Sending forms and non-GET requests asks you first. You can turn that off.
 - Anything that looks like deleting, paying or signing out always asks. This goes by words in the button or address,
   in English, so an oddly named button can get past it. Use a test account.

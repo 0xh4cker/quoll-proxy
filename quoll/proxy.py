@@ -61,7 +61,7 @@ class QuollProxy:
         self.host = host
         self.port = port
         self.source = source
-        # nav_guard(host) -> bool. When it returns False, page navigations to that
+        # nav_guard(request) -> bool. When it returns False, page navigations to that
         # host are refused. This also catches redirects the browser follows itself.
         self.nav_guard = nav_guard
         # Loopback ports that must never be reached through the proxy (Quoll's own UI).
@@ -241,8 +241,8 @@ class QuollProxy:
             return "Quoll's own control panel can't be opened through the proxy."
         # Chrome asks for a site's icon by itself, even when the page was refused.
         if self.nav_guard and (_is_navigation(req) or req.path.split("?")[0] == "/favicon.ico") \
-                and not self.nav_guard(req.host):
-            return f"{req.host} is outside the scope you set."
+                and not self.nav_guard(req):
+            return f"{req.host} isn't in your scope, so the AI can't open it unless you allow it."
         return ""
 
     # -- websockets: passed through so apps keep working, messages not recorded

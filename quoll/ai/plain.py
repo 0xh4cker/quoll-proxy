@@ -14,7 +14,9 @@ def plain(result: dict) -> str:
     if "elements" in result:
         return page(result)
     if "flows" in result:
-        return "\n".join(map(row, result["flows"])) or "No requests match."
+        other = result.get("other_hosts")
+        return ("\n".join(map(row, result["flows"])) or "No requests match.") + (
+            f"\nNot shown, because these hosts aren't in scope: {', '.join(other)}" if other else "")
     if "held" in result:
         return "\n\n".join(f"Held {f['phase']}:\n{flow(f)}" for f in result["held"]) or "Nothing is held."
     if result.get("flow"):
