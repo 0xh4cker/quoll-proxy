@@ -57,6 +57,8 @@ function applyStatus(s) {
   $("model").textContent = s.provider.model || "No model chosen";
   document.querySelectorAll("[data-set]").forEach(c => c.checked = s.settings[c.dataset.set]);
   setIf($("delay"), s.settings.ai_delay);
+  if (s.save_problem && s.save_problem !== $("saveProblem").textContent) toast(s.save_problem);
+  $("saveProblem").textContent = s.save_problem; $("saveProblem").hidden = !s.save_problem;
   fill($("scopeList"), s.scope.map(g => h("li", {}, g, h("button", {class: "x", "aria-label": `Remove ${g}`,
     onclick: guard(async () => applyStatus(await api("scope", {globs: S.scope.filter(x => x !== g)})))}, "×"))));
   fill($("rules"), s.rules.map(r => h("li", {}, h("span", {class: "grow"}, r.part.replace("-", " "), ": ",
@@ -75,14 +77,15 @@ function applyBrowser(b) {
   if (!b.running) { $("page").hidden = true; $("blank").hidden = false; }
   drawWho();
 }
-let formOpen = true;   // the start form, or the card of the current run
+let formOpen = null;   // the start form, or the card of the current run
 function applyRun(r) {
   const ex = r.active && r.mode === "explore", op = r.active && r.mode === "operate";
   if (ex) formOpen = false;
+  formOpen ??= !r.can_continue;      // just opened: show the run from last time
   $("browseForm").hidden = !formOpen; $("runCard").hidden = formOpen;
   $("bGo").disabled = op; $("bStop").hidden = !ex; $("bNew").hidden = ex;
-  $("runTitle").textContent = r.paused ? "Paused" : ex ? "Working" : {reached: "Goal reached", blocked: "Needs your help", stopped: "Stopped", error: "Interrupted"}[r.ended] || "Finished";
-  $("bMore").hidden = ex || op || !["blocked", "stopped", "error", "limit"].includes(r.ended);
+  $("runTitle").textContent = r.paused ? "Paused" : ex ? "Working" : {reached: "Goal reached", blocked: "Needs your help", stopped: "Stopped", error: "Interrupted", interrupted: "Interrupted"}[r.ended] || "Finished";
+  $("bMore").hidden = ex || op || !["blocked", "stopped", "error", "limit", "interrupted"].includes(r.ended);
   $("runGoal").textContent = r.goal || "Exploring the whole app";
   drawMeta(r); drawPlan(r.plan); $("plan").classList.toggle("over", !ex);
   $("sayForm").hidden = !(ex || r.can_continue); $("sayGo").disabled = op;
@@ -479,7 +482,7 @@ function connect() {
 (async () => {
   askBlank(); show("browse");
   applyStatus(await api("status"));
-  for (const f of (await api("flows")).flows.reverse()) flows.set(f.id, f);
+  for (const f of (await api("flows?limit=5000")).flows.reverse()) flows.set(f.id, f);
   const logs = await api("ai/log"); [...logs.explore, ...logs.operate].forEach(logEvent);
   await document.fonts.ready; touch(); connect();
 })().catch(e => toast(e.message));

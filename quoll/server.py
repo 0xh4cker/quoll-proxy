@@ -55,6 +55,7 @@ class Settings(BaseModel):
     ask_writes: bool | None = None
     show_browser: bool | None = None
     remember_key: bool | None = None
+    keep_session: bool | None = None
     ai_delay: float | None = None
 
 class Rule(BaseModel):
@@ -187,8 +188,12 @@ def create_app(engine: Engine, ui_host: str, ui_port: int) -> FastAPI:
         new = b.model_dump(exclude_none=True)
         if "ai_delay" in new:
             new["ai_delay"] = max(0.0, min(new["ai_delay"], 30.0))
+        keep = new.get("keep_session", engine.settings["keep_session"])
+        switched = keep != engine.settings["keep_session"]
         engine.settings.update(new)
         engine.save()
+        if switched:
+            await engine.keep_session(keep)
         return engine.status()
 
     @app.post("/api/provider")
@@ -237,6 +242,7 @@ def create_app(engine: Engine, ui_host: str, ui_port: int) -> FastAPI:
             await engine.stop_run()
         engine.chat = Talk()
         engine.logs["operate"].clear()
+        engine._run_changed = True
         return {}
 
     @app.post("/api/approvals/{aid}")

@@ -11,6 +11,12 @@ _counter = itertools.count(1)
 _MAX_INLINE_BODY = 2_000_000  # bytes shown inline in the API/UI
 
 
+def number_after(last: int):
+    """Give new flows numbers above the saved ones, so old references stay right."""
+    global _counter
+    _counter = itertools.count(max(last + 1, next(_counter)))
+
+
 def _decode_preview(body: bytes) -> dict:
     """Return a JSON-safe representation of a body (text if decodable, else b64)."""
     truncated = len(body) > _MAX_INLINE_BODY

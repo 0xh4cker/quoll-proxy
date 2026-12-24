@@ -1,11 +1,8 @@
-"""In-memory traffic history with search and simple persistence."""
+"""Traffic history with search. It lives in memory; store.py keeps a copy on disk."""
 from __future__ import annotations
 
-import asyncio
-import json
 import threading
 from collections import deque
-from pathlib import Path
 from typing import Optional
 
 from .models import Flow
@@ -23,6 +20,8 @@ class History:
         self._by_id: dict[int, Flow] = {}
         self._lock = threading.Lock()
         self._listeners: list = []
+        # what the copy on disk doesn't know yet
+        self._wiped, self._gone, self._changed = False, set(), set()
 
     def add_listener(self, cb):
         self._listeners.append(cb)
@@ -32,11 +31,36 @@ class History:
             if flow.id not in self._by_id:
                 self._flows.append(flow)
                 self._by_id[flow.id] = flow
+            self._changed.add(flow.id)
+
+    def restore(self, flows: list[Flow]):
+        for f in flows:
+            self.record(f)
+            self._weigh(f)
+        self._changed.clear()
+
+    def take_changes(self) -> tuple[bool, set, list[Flow]]:
+        with self._lock:
+            out = self._wiped, self._gone, [self._by_id[i] for i in sorted(self._changed) if i in self._by_id]
+            self._wiped, self._gone, self._changed = False, set(), set()
+            return out
+
+    def put_back(self, wiped: bool, gone: set, flows: list[Flow]):
+        """Saving failed: try these again next time."""
+        with self._lock:
+            self._wiped |= wiped
+            self._gone |= gone
+            self._changed |= {f.id for f in flows}
+
+    def all_changed(self):
+        with self._lock:
+            self._changed = set(self._by_id)
 
     def _weigh(self, flow: Flow):
         with self._lock:
             if flow.id not in self._by_id:
                 return
+            self._changed.add(flow.id)
             size = sum(len(m.body or b"") for m in (flow.request, flow.response) if m)
             self._bytes += size - self._sizes.get(flow.id, 0)
             self._sizes[flow.id] = size
@@ -48,6 +72,7 @@ class History:
                 if over and f is not flow and not f.notes and not f.tags and f.state in ("completed", "error", "blocked", "dropped"):
                     self._bytes -= self._sizes.pop(f.id, 0)
                     del self._by_id[f.id]
+                    self._gone.add(f.id)
                 else:
                     kept.append(f)
             self._flows = kept
@@ -109,9 +134,4 @@ class History:
             self._by_id.clear()
             self._sizes.clear()
             self._bytes = 0
-
-    def save(self, path: str | Path):
-        with self._lock:
-            flows = [f.to_dict() for f in self._flows]
-        Path(path).write_text(json.dumps(flows, indent=2))
-        return len(flows)
+            self._wiped, self._gone, self._changed = True, set(), set()

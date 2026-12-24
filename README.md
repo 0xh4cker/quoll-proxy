@@ -32,6 +32,9 @@ issue if something breaks.
 - The proxy uses port 8081 and the interface port 8001. If they are taken: `./start.sh --proxy-port 8082 --ui-port 8002`
 - `--no-window` prints an address to open in a normal browser instead.
 - **Update:** `git pull`, then start it again. If it then complains about a missing package, delete the `.venv` folder.
+- **What is saved:** `session.db` in `~/.quoll-proxy` holds traffic and runs, including cookies and passwords from the
+  sites you test. It isn't encrypted. *Clear all* in Traffic empties the traffic in it, and **Setup > When you close Quoll** turns saving off
+  and deletes it. The oldest traffic is dropped past 1.5 GB, except requests with a note or tag.
 - **Uninstall:** delete this folder and `~/.quoll-proxy`, and remove Quoll's certificate wherever you trusted it.
 
 ## First run
@@ -59,6 +62,9 @@ sessions; delete the `browser` folder inside `~/.quoll-proxy` to clear it.
   repeats one action 25 times with the same result is stopped.
 - **Change course.** Type a new instruction under the activity log whenever you like. It interrupts what the AI is
   doing, drops any question that was waiting, and the AI replans. After a run has ended it carries on from there.
+- **Close it any time.** Traffic and AI runs are saved every second. When you open Quoll again, or after a crash, your
+  last run is there: choose *Keep going* to carry on. It never starts again by itself. Starting a new run replaces the
+  saved one. A run only works while Quoll is open and the computer is awake.
 - **Take over.** Click the live page and the AI pauses. Click, type, scroll and drag as in any browser, then choose
   *Hand back to the AI*, or just send an instruction. While you have the page you can open any address, also outside
   the scope; the AI still can't see those pages.
@@ -119,6 +125,7 @@ Set its HTTP and HTTPS proxy to `127.0.0.1:8081` and trust the certificate from 
     python tests/test_ai.py
     python tests/test_control.py
     python tests/test_long.py
+    python tests/test_session.py
 
 ## License
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sqlite3
 import time
 import traceback
 from collections import deque
@@ -19,8 +20,10 @@ from .certs import CertStore
 from .guard import Approvals, GuardError, clean_glob, redact_text
 from .history import History
 from .interceptor import Interceptor
+from .models import number_after
 from .proxy import QuollProxy
 from .repeater import Repeater
+from .store import Store, dump
 
 DEFAULTS = {
     "redact": True,          # mask secrets before the model sees traffic
@@ -28,6 +31,7 @@ DEFAULTS = {
     "show_browser": True,    # visible browser window, needed for logging in
     "ai_delay": 0.6,         # seconds between AI actions
     "remember_key": False,
+    "keep_session": True,    # save traffic and AI runs on disk
 }
 
 
@@ -43,6 +47,12 @@ class Hub:
                 await asyncio.wait_for(ws.send_text(msg), 5)
             except Exception:
                 self.clients.discard(ws)
+
+
+def _talk(saved: list) -> Talk:
+    talk = Talk(saved[0])
+    talk.asks = saved[1]
+    return talk
 
 
 class Engine:
@@ -72,9 +82,18 @@ class Engine:
         self.logs = {"explore": deque(maxlen=500), "operate": deque(maxlen=500)}
         self.chat = Talk()             # the "Ask AI" conversation as the model sees it
 
+        self.store = Store(self.dir / "session.db")
+        self.save_problem = ""         # why traffic and runs aren't being saved, for the UI
+        self._run_changed = False
+        self._saver: asyncio.Task | None = None
+        self._saving = asyncio.Lock()
+        self._reopened: set[str] = set()      # panels whose conversation comes from before a restart
+
         self.history.add_listener(self.emit)
         self.interceptor.add_listener(self.emit)
         self._load()
+        if self.settings["keep_session"]:
+            self._open_session()
 
     async def emit(self, event: str, payload: dict):
         await self.hub.broadcast(event, payload)
@@ -82,14 +101,107 @@ class Engine:
     async def start(self, ui_port: int = 0):
         await self.proxy.start()
         await self.browser_proxy.start()
+        self._saver = asyncio.create_task(self._keep_saving())
         reserved = {self.proxy.port, self.browser_proxy.port, ui_port} - {0}
         self.proxy.reserved_ports = self.browser_proxy.reserved_ports = reserved
 
     async def stop(self):
         await self.stop_run()
+        if self._saver:
+            self._saver.cancel()
+        await self.save_session()      # first, in case the rest hangs
         await self.browser.stop()
         await self.proxy.stop()
         await self.browser_proxy.stop()
+        await self.save_session()
+        self.store.close()
+
+    # --- saved traffic and runs --------------------------------------------
+    def _open_session(self):
+        try:
+            try:
+                self.store.open()
+                flows, state = self.store.read()
+            except sqlite3.OperationalError:
+                raise
+            except (sqlite3.DatabaseError, ValueError, TypeError, KeyError, IndexError):
+                self.store.set_aside()
+                self.save_problem = "The saved session was damaged, so Quoll started a new one. The old file is session.db.damaged."
+                self.store.open()
+                return
+        except (sqlite3.Error, OSError) as exc:
+            self.store.close()
+            self.save_problem = ("Another Quoll is using this data folder, so this one isn't saving its traffic and runs."
+                                 if "locked" in str(exc) else f"Traffic and runs aren't being saved: {exc}")
+            return
+        self.history.restore(flows)
+        number_after(max([state.get("last_id", 0)] + [f.id for f in flows]))
+        run, chat = state.get("run"), state.get("chat")
+        if run:
+            self.browse = run["browse"]
+            self.browse["messages"] = _talk(run["talk"])
+            if run["active"]:
+                self.browse["ended"] = "interrupted"
+            self.plan = run["plan"]
+            self.logs["explore"].extend(run["log"])
+            self._reopened.add("explore")
+        if chat:
+            self.chat = _talk(chat["talk"])
+            self.logs["operate"].extend(chat["log"])
+            if self.chat:
+                self._reopened.add("operate")
+
+    async def _keep_saving(self):
+        while True:
+            await asyncio.sleep(1)
+            try:
+                await self.save_session()
+            except Exception:
+                traceback.print_exc()
+
+    async def save_session(self):
+        async with self._saving:
+            if not self.store.is_open:
+                self.history.take_changes()      # nobody will ask for them
+                return
+            wiped, gone, flows = changes = self.history.take_changes()
+            run, self._run_changed = self._run_changed, False
+            if not (wiped or gone or flows or run):
+                return
+            state = {}
+            if flows:
+                state["last_id"] = json.dumps(flows[-1].id)
+            if run:
+                b = self.browse
+                state["run"] = json.dumps(b and {
+                    "browse": {k: v for k, v in b.items() if k != "messages"}, "talk": [b["messages"], b["messages"].asks],
+                    "active": self.running and self.run_mode == "explore", "plan": self.plan, "log": list(self.logs["explore"])})
+                state["chat"] = json.dumps({"talk": [self.chat, self.chat.asks], "log": list(self.logs["operate"])})
+            try:
+                await asyncio.to_thread(self.store.write, wiped, list(gone), [dump(f) for f in flows], state)
+                problem = ""
+            except (sqlite3.Error, OSError) as exc:
+                self.history.put_back(*changes)
+                self._run_changed |= run
+                problem = f"Traffic and runs aren't being saved right now: {exc}. Quoll keeps trying."
+        if problem != self.save_problem and (problem or self.save_problem.startswith("Traffic")):
+            self.save_problem = problem
+            await self.emit("status", self.status())
+
+    async def keep_session(self, on: bool):
+        """The user switched saving on or off. Off also deletes what was saved."""
+        async with self._saving:
+            self.save_problem = ""
+            if not on:
+                await asyncio.to_thread(self.store.delete)
+            elif not self.store.is_open:
+                try:
+                    self.store.delete()      # what is in memory now is what counts
+                    self.store.open()
+                    self.history.all_changed()
+                    self._run_changed = True
+                except (sqlite3.Error, OSError) as exc:
+                    self.save_problem = f"Traffic and runs aren't being saved: {exc}"
 
     # --- saved settings ----------------------------------------------------
     @property
@@ -131,7 +243,7 @@ class Engine:
             "intercept": self.intercept_state(), "held": len(self.interceptor._waiting),
             "scope": self.interceptor.scope, "provider": self.provider.to_public_dict(),
             "rules": [r.to_dict() for r in self.interceptor.match_replace],
-            "settings": self.settings, "browser": self.browser.state(),
+            "settings": self.settings, "save_problem": self.save_problem, "browser": self.browser.state(),
             "run": self.run_state(),
             "approvals": self.approvals.pending(),
         }
@@ -192,6 +304,12 @@ class Engine:
         self._since = time.monotonic()
         self._tokens = 0
         self.run_mode = mode
+        if mode in self._reopened:
+            self._reopened.discard(mode)
+            if mode == "operate" or follow_up:
+                self.agent.tell("Quoll was closed and opened again since the last message. Its browser starts fresh: no page "
+                                "is open, old element numbers are no longer valid, and you may be signed out.")
+        self._run_changed = True
         self.task = asyncio.create_task(self._run(self.agent, mode, message, mode == "operate" or follow_up))
         await self.emit("status", self.status())
 
@@ -286,6 +404,7 @@ class Engine:
             event["label"] = self.browser.labels.get(event["args"]["ref"], "")
         if event["type"] != "step":
             self.logs[mode].append(event)
+        self._run_changed = True
         await self.emit("ai", event)
 
     async def _run(self, agent: Agent, mode: str, message: str, show: bool):
@@ -305,6 +424,7 @@ class Engine:
             if mode == "explore":
                 self._count(agent.client.tokens)
             self.task = None
+            self._run_changed = True
             await self.emit("status", self.status())
 
     async def stop_run(self):

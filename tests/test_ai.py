@@ -161,7 +161,7 @@ async def main():
         await pg.click("[data-view=setup]"); await shot("6-setup")
         await pg.fill("#scopeIn", "https://shop.example.com/x"); await pg.click("#scopeForm button"); await pg.wait_for_selector("#scopeList >> text=shop.example.com")
         # auto-browse by hand, off-scope address first
-        await pg.click("[data-view=browse]"); await pg.fill("#bUrl", f"http://localhost:{app}/"); await pg.click("#bGo"); await pg.wait_for_selector("#bNote button")
+        await pg.click("[data-view=browse]"); await pg.click("#bNew"); await pg.fill("#bUrl", f"http://localhost:{app}/"); await pg.click("#bGo"); await pg.wait_for_selector("#bNote button")
         check("the window asks before adding a host to scope", "localhost" in await pg.inner_text("#bNote") and "localhost" not in e.interceptor.scope)
         e.approvals.answer = lambda *a: False
         SCRIPT[:] = [("open_page", {"url": base + "/orders"}), ref("Add order"), "Finished"]

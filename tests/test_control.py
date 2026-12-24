@@ -203,7 +203,7 @@ async def main():
         v = int(await live.input_value("#r")); check("dragging works", 35 < v < 65, v)
         await pg.mouse.wheel(0, 500); await asyncio.sleep(0.7); check("scrolling works", await live.evaluate("scrollY") > 300)
 
-        await pg.fill("#bUrl", base + "/orders"); await pg.fill("#bGoal", "Create an order and find the API behind the list")
+        await pg.click("#bNew"); await pg.fill("#bUrl", base + "/orders"); await pg.fill("#bGoal", "Create an order and find the API behind the list")
         plan = lambda *st: ("update_plan", {"steps": [{"text": t, "status": s} for t, s in zip(("Open the orders page", "Add a test order", "Find the request that loads the list"), st)]})
         SCRIPT[:] = [plan("doing", "todo", "todo"), ("open_page", {"url": base + "/orders"}), plan("done", "doing", "todo"), ("read_page", {}), "SLOW", ("read_page", {}), "SLOW", ("open_page", {"url": base + "/orders"}), flow_id]
         n = len(seen); await pg.click("#bGo"); await pg.wait_for_selector("#plan .done"); await until(lambda: len(seen) >= n + 5)

@@ -25,7 +25,7 @@ def parse_args():
     p.add_argument("--host", default="127.0.0.1", help="address the proxy listens on")
     p.add_argument("--proxy-port", type=int, default=8081)
     p.add_argument("--ui-port", type=int, default=8001, help="port for the interface (0: any free one)")
-    p.add_argument("--data-dir", default="~/.quoll-proxy", help="certificates, settings, browser profile")
+    p.add_argument("--data-dir", default="~/.quoll-proxy", help="certificates, settings, saved traffic and runs, browser profile")
     p.add_argument("--no-window", action="store_true", help="print the address instead of opening a window")
     p.add_argument("--version", action="version", version=__version__)
     return p.parse_args()
