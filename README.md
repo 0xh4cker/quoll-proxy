@@ -128,10 +128,10 @@ Set its HTTP and HTTPS proxy to `127.0.0.1:8081` and trust the certificate from 
 
 - HTTP/2 (apps fall back to HTTP/1.1) and live event streams (SSE)
 - Recording WebSocket messages. They pass through, so apps keep working
-- Saving traffic between sessions. Very long runs also let go of the oldest requests once their contents pass
-  1.5 GB, except those with a note
+- Keeping everything on very long runs: the oldest requests are dropped once their contents pass 1.5 GB, except
+  those with a note
 - AI control inside iframes and shadow DOM
-- Uploading files, copying text and right-click menus in the live page. Use the browser's own window for those
+- Uploading files and right-click menus in the live page. Use the browser's own window for those
 - Quoll doesn't check the certificates of the sites it connects to
 
 ## Tests
@@ -140,6 +140,7 @@ Set its HTTP and HTTPS proxy to `127.0.0.1:8081` and trust the certificate from 
     python tests/test_ai.py
     python tests/test_control.py
     python tests/test_together.py
+    python tests/test_copy.py
     python tests/test_long.py
     python tests/test_session.py
 

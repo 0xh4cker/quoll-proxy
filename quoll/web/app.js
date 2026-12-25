@@ -14,6 +14,21 @@ function h(tag, props, ...kids) {
 }
 const fill = (el, ...kids) => el.replaceChildren(...kids.flat().filter(Boolean));
 
+// Copying. The old way is the fallback: some windows refuse the new one.
+async function copy(text) {
+  try { return await navigator.clipboard.writeText(text); } catch {}
+  const back = document.activeElement, t = h("textarea", {value: text, class: "offstage"});
+  document.body.append(t); t.select();
+  const ok = document.execCommand("copy");
+  t.remove(); back?.focus({preventScroll: true});
+  if (!ok) throw new Error("Copying didn't work. Select the text and press Ctrl+C.");
+}
+const copyBtn = (text, label = "Copy", title = "") => h("button", {type: "button", class: "quiet small", title, onclick: guard(async e => {
+  const b = e.target; await copy(typeof text === "function" ? text() : text);
+  b.textContent = "Copied"; setTimeout(() => b.textContent = label, 1300);
+})}, label);
+const selecting = el => { const s = getSelection(); return !s.isCollapsed && el.contains(s.anchorNode); };
+
 const TOKEN = document.querySelector("meta[name=quoll-token]").content;
 async function api(path, body, method) {
   const r = await fetch("/api/" + path, {
@@ -89,7 +104,7 @@ function applyRun(r) {
   $("bStop").hidden = !ex; $("bNew").hidden = ex;
   $("runTitle").textContent = r.paused ? "Paused" : ex ? "Working" : {reached: "Goal reached", blocked: "Needs your help", stopped: "Stopped", error: "Interrupted", interrupted: "Interrupted", budget: "Spending limit reached"}[r.ended] || "Finished";
   $("bMore").hidden = ex || !["blocked", "stopped", "error", "limit", "interrupted", "budget"].includes(r.ended);
-  $("runGoal").textContent = r.goal || "Exploring the whole app";
+  const goal = r.goal || "Exploring the whole app"; if ($("runGoal").textContent !== goal) $("runGoal").textContent = goal;
   drawMeta(r); drawPlan(r.plan); $("plan").classList.toggle("over", !ex);
   $("sayForm").hidden = !(ex || r.can_continue);
   $("sayText").placeholder = ex ? "Change course at any time: “Skip billing, look at the team page”" : "Carry on with another instruction";
@@ -101,7 +116,8 @@ const short = n => n < 1000 ? n : n < 1e6 ? (n / 1000).toFixed(n < 1e4 ? 1 : 0) 
 const money = n => n && n < .01 ? "$0.01" : "$" + n.toFixed(2);
 const span = s => s < 60 ? s + " s" : s < 3600 ? Math.floor(s / 60) + " min" : s < 86400 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : `${Math.floor(s / 86400)} d ${Math.floor(s % 86400 / 3600)} h`;
 const drawMeta = r => $("runMeta").textContent = [`${r.steps} step${r.steps === 1 ? "" : "s"}`, span(r.seconds || 0), r.tokens && `${short(r.tokens)} tokens`, r.cost && `about ${money(r.cost)}`].filter(Boolean).join(", ");
-const drawPlan = steps => fill($("plan"), steps.map(s => h("li", {class: s.status, title: s.status}, s.text)));
+let planned = "";      // only drawn again when it changed, to keep a selection
+const drawPlan = steps => planned === (planned = JSON.stringify(steps)) || fill($("plan"), steps.map(s => h("li", {class: s.status, title: s.status}, s.text)));
 $("bMore").onclick = guard(async () => applyStatus(await api("ai/say", {mode: "explore", message: S.run.goal ? "Carry on with the goal." : "Carry on where you stopped."})));
 $("bNew").onclick = () => { formOpen = true; applyRun(S.run); $("bUrl").focus(); };
 
@@ -141,7 +157,10 @@ const statusText = f => f.status || {error: "Failed", blocked: "Blocked", droppe
 const stClass = f => "st s" + (f.status ? String(f.status)[0] : f.state === "error" || f.state === "blocked" ? "x" : "0");
 let dirty = false;
 function touch() { if (!dirty) { dirty = true; requestAnimationFrame(() => { dirty = false; $("nFlows").textContent = flows.size || ""; drawTrail(); if (view === "traffic") drawRows(); }); } }
-function drawRows() {
+let waiting = false;      // new rows would undo the user's selection, so they come after it
+document.addEventListener("selectionchange", () => { if (waiting && !selecting($("rows"))) { waiting = false; touch(); } });
+function drawRows(e) {
+  if (!e && selecting($("rows"))) { waiting = true; return; }
   const q = $("fText").value.toLowerCase().trim(), only = $("fScope").checked, skip = $("fStatic").checked;
   const list = [];
   for (const f of [...flows.values()].reverse()) {
@@ -150,7 +169,7 @@ function drawRows() {
     if (q && !`${f.id} ${f.method} ${f.url} ${f.status} ${f.mime} ${f.notes} ${f.tags.join(" ")}`.toLowerCase().includes(q)) continue;
     list.push(f); if (list.length >= 600) break;
   }
-  fill($("rows"), list.map(f => h("tr", {"aria-selected": f.id === selected, onclick: () => open_(f.id)},
+  fill($("rows"), list.map(f => h("tr", {"aria-selected": f.id === selected, onclick: () => selecting($("rows")) || open_(f.id)},
     h("td", {}, f.id), h("td", {}, f.method), h("td", {title: f.host}, f.host), h("td", {title: f.url}, pathOf(f.url)),
     h("td", {class: stClass(f)}, statusText(f)), h("td", {class: "num"}, size(f.length)),
     h("td", {}, {browser: "Browser", proxy: "Proxy", repeater: "Replay", ai: "AI"}[f.source]))));
@@ -172,8 +191,19 @@ function bodyText(b, mime) {
   return t.length > 200000 ? t.slice(0, 200000) + `\n(cut, ${size(b.size)} in total)` : t;
 }
 const headerOf = (m, n) => (m.headers.find(x => x[0].toLowerCase() === n) || [])[1];
+// The message as it was sent, for pasting elsewhere.
+const rawText = (first, m) => `${first}\n${headText(m.headers)}\n${m.body.size ? "\n" + (m.body.encoding === "utf-8" ? m.body.text + (m.body.truncated ? `\n(cut, ${size(m.body.size)} in total)` : "") : `(binary, ${size(m.body.size)})`) : ""}`;
+const rawRequest = r => rawText(`${r.method} ${r.path} ${r.http_version}`, r);
+const rawResponse = r => rawText(`${r.http_version} ${r.status_code} ${r.reason}`, r);
+function curl(r) {
+  const q = s => "'" + String(s).replaceAll("'", "'\\''") + "'", skip = /^(host|content-length|connection|proxy-connection|transfer-encoding|accept-encoding|:.*|@.*)$/i;
+  const body = r.body.size ? r.body : null;
+  if (body && (body.encoding !== "utf-8" || body.truncated)) throw new Error("This body is binary or too long for a curl command.");
+  return ["curl --globoff --compressed", r.method === "HEAD" ? "--head" : "-X " + q(r.method), q(r.url),
+    ...r.headers.filter(([k]) => !skip.test(k)).map(([k, v]) => "-H " + q(v ? `${k}: ${v}` : `${k};`)), body && "--data-raw " + q(body.text)].filter(Boolean).join(" \\\n  ");
+}
 const respView = f => !f.response ? [h("h3", {}, "No response"), h("p", {class: f.error ? "bad" : ""}, f.error || (f.state === "dropped" ? "This request was dropped." : "Still waiting."))]
-  : [h("h3", {}, h("span", {class: stClass(f)}, f.response.status_code), ` ${f.response.reason}, ${size(f.response.body.size)} in ${Math.round(f.duration_ms || 0)} ms`),
+  : [h("div", {class: "line cap"}, h("h3", {class: "grow"}, h("span", {class: stClass(f)}, f.response.status_code), ` ${f.response.reason}, ${size(f.response.body.size)} in ${Math.round(f.duration_ms || 0)} ms`), copyBtn(() => rawResponse(f.response), "Copy", "Copy the response")),
      h("pre", {class: "mono"}, heads(f.response.headers), "\n", bodyText(f.response.body, headerOf(f.response, "content-type")))];
 async function open_(id) {
   selected = id; touch();
@@ -184,7 +214,7 @@ async function open_(id) {
     h("div", {class: "line"}, h("button", {class: "main", onclick: () => toReplay(f)}, "Replay"),
       h("button", {class: "quiet", onclick: () => { show("ask"); $("askText").value = `Look at flow ${id} and `; $("askText").focus(); }}, "Ask AI about this")),
     (f.notes || f.tags.length) ? h("div", {class: "finding"}, f.tags.length ? h("b", {}, f.tags.join(", "), "\n") : null, f.notes) : null,
-    h("h3", {}, `${r.method} ${r.url}`), h("pre", {class: "mono"}, heads(r.headers), r.body.size ? ["\n", bodyText(r.body, headerOf(r, "content-type"))] : null),
+    h("div", {class: "line cap"}, h("h3", {class: "grow"}, `${r.method} ${r.url}`), copyBtn(r.url, "Copy address"), copyBtn(() => curl(r), "Copy as curl"), copyBtn(() => rawRequest(r), "Copy", "Copy the request")), h("pre", {class: "mono"}, heads(r.headers), r.body.size ? ["\n", bodyText(r.body, headerOf(r, "content-type"))] : null),
     respView(f));
   $("detail").scrollTop = 0;
 }
@@ -270,7 +300,8 @@ function logEvent(ev) {
   else if (ev.type === "result") { const a = [...box.querySelectorAll(".act.busy")].pop(); if (a) { a.className = "act " + (ev.ok ? "ok" : "no"); a.firstChild.append(h("span", {}, ev.text)); } }
   else if (ev.type === "say") box.append(h("div", {}, inline(ev.text)));
   else if (ev.type === "final") box.append(h("div", {class: "final"}, ev.outcome ? h("h2", {class: "outcome " + ev.outcome}, OUTCOME[ev.outcome]) : null, md(ev.text),
-    ev.evidence?.length ? h("div", {class: "line wrap"}, "Evidence", ev.evidence.map(id => h("button", {type: "button", class: "quiet small", onclick: () => { show("traffic"); open_(id); }}, "#" + id))) : null));
+    ev.evidence?.length ? h("div", {class: "line wrap"}, "Evidence", ev.evidence.map(id => h("button", {type: "button", class: "quiet small", onclick: () => { show("traffic"); open_(id); }}, "#" + id))) : null,
+    h("div", {class: "line"}, copyBtn(ev.text, "Copy", "Copy this text"))));
   else { box.querySelectorAll(".act.busy").forEach(a => a.className = "act"); box.append(h("div", {class: ev.type === "error" ? "err" : ""}, ev.text)); }
   while (box.childElementCount > 1000) box.firstElementChild.remove();   // runs can last for days
   if (stick) box.scrollTop = box.scrollHeight;
@@ -368,10 +399,18 @@ keys.addEventListener("keydown", e => {
   if (e.isComposing || ["Control", "Shift", "Alt", "Meta", "AltGraph"].includes(e.key)) return;
   const cmd = (e.ctrlKey || e.metaKey) && !e.getModifierState("AltGraph");
   if (cmd && e.key.toLowerCase() === "v") return;                       // becomes an input event
+  if (cmd && !e.altKey && ["c", "x"].includes(e.key.toLowerCase())) { e.preventDefault(); return copyLive(e.key.toLowerCase() === "x"); }
   if (e.key.length === 1 && !cmd) return;                               // so does ordinary text
   e.preventDefault();
   if (e.key.length > 1 && !/^(F\d+|Enter|Tab|Escape|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Arrow\w+)$/.test(e.key) || e.key === " ") return;
   send({type: "key", key: e.key, mods: [e.ctrlKey && "Control", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Meta"].filter(Boolean)});
+});
+const copyLive = guard(async cut => {
+  while (sending || queue.length) await new Promise(r => setTimeout(r, 20));      // the keys and clicks before it
+  const {text} = await api("browser/selected", {});
+  if (!text) return toast("Nothing is selected on the page.");
+  await copy(text); toast("Copied.");
+  if (cut === true) send({type: "key", key: "Delete", mods: []});
 });
 keys.addEventListener("focus", () => page.classList.add("typing"));
 keys.addEventListener("blur", () => page.classList.remove("typing"));

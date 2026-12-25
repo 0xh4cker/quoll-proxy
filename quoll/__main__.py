@@ -114,6 +114,35 @@ def fix_qt_downloads():
     qt.BrowserView.on_download_requested = on_download_requested
 
 
+def allow_qt_copying():
+    """pywebview turns the right-click menu off and doesn't let the page's Copy buttons work."""
+    from qtpy.QtCore import Qt
+    from qtpy.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
+    from qtpy.QtWidgets import QMenu
+    from webview.platforms import qt
+
+    actions = QWebEnginePage.WebAction
+    create = qt.BrowserView.__init__
+
+    def menu(self, event):
+        try:
+            box = QMenu(self)
+            for name, action in (("Cut", actions.Cut), ("Copy", actions.Copy), ("Paste", actions.Paste), ("Select all", actions.SelectAll)):
+                item = self.page().action(action)
+                box.addAction(name, item.trigger).setEnabled(item.isEnabled())
+            box.exec(event.globalPos())
+        except Exception as exc:      # one that leaves a Qt callback kills the process
+            print(f"Couldn't open the menu ({exc}).")
+
+    def __init__(self, *args, **kw):
+        create(self, *args, **kw)
+        self.webview.setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
+        self.webview.page().settings().setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard, True)
+
+    qt.BrowserView.__init__ = __init__
+    qt.BrowserView.WebView.contextMenuEvent = menu
+
+
 def name_the_app():
     """Tell the Linux desktop which app this is. Otherwise the window is called __main__.py."""
     from qtpy.QtCore import QCoreApplication
@@ -157,9 +186,10 @@ def main():
             webview.settings["ALLOW_DOWNLOADS"] = True   # for the certificate
             if sys.platform.startswith("linux"):
                 fix_qt_downloads()
+                allow_qt_copying()
                 name_the_app()
             webview.create_window("Quoll", backend.url, width=1440, height=900,
-                                  min_size=(1040, 680), background_color="#231A1C")
+                                  min_size=(1040, 680), background_color="#231A1C", text_select=True)
             webview.start(gui="qt" if sys.platform.startswith("linux") else None, icon=str(ICON))
         except Exception as exc:
             print(f"Couldn't open the window ({exc}). Open the address above in a browser instead.")

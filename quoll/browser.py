@@ -76,6 +76,18 @@ i => {
   for (const t of ['input', 'change']) e.dispatchEvent(new Event(t, {bubbles: true}));
 }
 """
+# What is selected, in a text field or on the page. Never a password.
+_SELECTED_JS = r"""
+() => {
+  let e = document.activeElement;
+  while (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement;
+  if (e && (e.tagName === 'TEXTAREA' || e.tagName === 'INPUT')) {
+    if (e.type === 'password') return '';
+    try { if (e.selectionEnd > e.selectionStart) return e.value.slice(e.selectionStart, e.selectionEnd); } catch {}
+  }
+  return String(getSelection() || '');
+}
+"""
 _KEY = re.compile(r"(?:F(?:[1-9]|1[0-2])|Enter|Tab|Escape|Backspace|Delete|Insert|Home|End|PageUp|PageDown|"
                   r"Arrow(?:Up|Down|Left|Right)|[!-~])")
 _MODS = ("Control", "Alt", "Shift", "Meta")
@@ -266,6 +278,18 @@ class BrowserSession:
             finally:
                 self._poke.set()
             return found
+
+    async def selected(self) -> str:
+        """The text the user selected in the live view."""
+        async with self._input:
+            for frame in self._need_page().frames:
+                try:
+                    text = await asyncio.wait_for(frame.evaluate(_SELECTED_JS), 3)
+                except Exception:
+                    continue      # a frame that is loading or gone
+                if text:
+                    return text[:2_000_000]
+        return ""
 
     async def _apply(self, ev: dict) -> dict | None:
         page = self._need_page()

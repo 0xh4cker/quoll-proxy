@@ -291,6 +291,11 @@ def create_app(engine: Engine, ui_host: str, ui_port: int) -> FastAPI:
         users_turn()
         return {"select": await engine.browser.user_input(b.events)}
 
+    @app.post("/api/browser/selected")
+    async def browser_selected():
+        users_turn()
+        return {"text": await engine.browser.selected()}
+
     @app.post("/api/browser/nav")
     async def browser_nav(b: Navigate):
         users_turn()
